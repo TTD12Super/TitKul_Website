@@ -1,0 +1,46 @@
+TITKUL project root
+===================
+
+index.php                         Front controller / bootstrap
+local-router.php                 Local PHP development router
+ajax/                            Public AJAX endpoints
+assets/
+  css/                           Stylesheets; titkul-rebuild.css is the fresh public UI system
+  fonts/                         Local fonts including SF Pro Display
+  images/titkul/section-4/       Current HDSchool, H2School, MiniApp and school website screens
+  js/                            Public frontend scripts and existing interactions
+libraries/
+  class/                         Router, DB wrapper, SEO, email, pagination and shared classes
+  lang/                          Language strings
+  config-type.php                Content types and feature configuration
+sources/                         Backend data preparation by source/route
+sota/                            Separate admin application
+templates/
+  layout/                        SEO head, legacy shell and shared layout pieces
+  rebuild/                       Fresh public-site PHP templates
+  account/                       Account pages
+  album/                         Gallery pages
+  dangky/                        Standalone registration forms
+  duan/                           Project pages / legacy related templates
+  order/                         Cart/order pages
+  thicong/                       Construction/project pages
+upload/                          Runtime uploads; preserve existing contents
+ANTIGRAVITY_UI_HANDOFF.md        Design brief, backend contracts and ready-to-use Antigravity prompt
+docs/antigravity-reference/      Palette, screen gallery, project map and all-user-images/ (20 supplied images)
+
+Public UI entry points
+----------------------
+templates/index.php
+templates/rebuild/header.php
+templates/rebuild/home.php
+templates/rebuild/news.php
+templates/rebuild/product.php
+templates/rebuild/static.php
+templates/rebuild/contact.php
+templates/rebuild/video.php
+templates/rebuild/footer.php
+templates/rebuild/helpers.php
+templates/rebuild/scripts.php
+assets/css/titkul-rebuild.css
+
+Do not include local credentials, database dumps, caches, logs, or customer upload contents in a UI deliverable.

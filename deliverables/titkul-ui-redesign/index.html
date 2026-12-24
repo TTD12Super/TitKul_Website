@@ -1,0 +1,1472 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TITKUL — Hệ Giao Diện Website (White-First Tailwind CSS v4 Prototype)</title>
+  <link rel="stylesheet" href="tailwind.css">
+</head>
+<body class="bg-white text-tk-ink antialiased selection:bg-blue-100 selection:text-tk-navy">
+
+  <!-- =================================================================
+       PROTOTYPE REVIEW BAR (Non-production switcher)
+       ================================================================= -->
+  <div class="sticky top-0 z-[100] bg-white/95 backdrop-blur-xl border-b border-tk-line text-tk-navy text-xs shadow-[0_2px_12px_rgba(7,27,67,0.04)]">
+    <div class="max-w-[1440px] mx-auto px-4 py-2 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2 font-extrabold tracking-wider uppercase text-tk-navy">
+        <span class="relative flex h-2.5 w-2.5">
+          <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-tk-red opacity-75"></span>
+          <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-tk-red"></span>
+        </span>
+        <span>TITKUL · UI Preview</span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Chọn màn hình">
+        <button data-view-target="home" class="proto-tab px-3 py-1 rounded-full font-bold bg-tk-blue text-white transition cursor-pointer">Trang chủ</button>
+        <button data-view-target="casestudy" class="proto-tab px-3 py-1 rounded-full font-semibold text-tk-muted border border-tk-line hover:text-tk-navy hover:border-tk-blue transition cursor-pointer">Case Study</button>
+        <button data-view-target="static" class="proto-tab px-3 py-1 rounded-full font-semibold text-tk-muted border border-tk-line hover:text-tk-navy hover:border-tk-blue transition cursor-pointer">Giới thiệu</button>
+        <button data-view-target="news" class="proto-tab px-3 py-1 rounded-full font-semibold text-tk-muted border border-tk-line hover:text-tk-navy hover:border-tk-blue transition cursor-pointer">Tin tức</button>
+        <button data-view-target="news-detail" class="proto-tab px-3 py-1 rounded-full font-semibold text-tk-muted border border-tk-line hover:text-tk-navy hover:border-tk-blue transition cursor-pointer">Chi tiết bài</button>
+        <button data-view-target="products" class="proto-tab px-3 py-1 rounded-full font-semibold text-tk-muted border border-tk-line hover:text-tk-navy hover:border-tk-blue transition cursor-pointer">Sản phẩm</button>
+        <button data-view-target="product-detail" class="proto-tab px-3 py-1 rounded-full font-semibold text-tk-muted border border-tk-line hover:text-tk-navy hover:border-tk-blue transition cursor-pointer">Chi tiết SP</button>
+        <button data-view-target="video" class="proto-tab px-3 py-1 rounded-full font-semibold text-tk-muted border border-tk-line hover:text-tk-navy hover:border-tk-blue transition cursor-pointer">Video</button>
+        <button data-view-target="contact" class="proto-tab px-3 py-1 rounded-full font-semibold text-tk-muted border border-tk-line hover:text-tk-navy hover:border-tk-blue transition cursor-pointer">Liên hệ</button>
+      </div>
+
+      <div class="flex items-center gap-1.5">
+        <button id="btnOpenCoverflow" type="button" class="px-2.5 py-1 rounded-lg font-bold bg-tk-red-soft text-tk-red border border-tk-red/25 hover:bg-tk-red hover:text-white transition cursor-pointer">3D Carousel ⟳</button>
+        <button id="btnViewport" type="button" class="px-2.5 py-1 rounded-lg font-semibold border border-tk-line bg-tk-mist hover:border-tk-blue transition cursor-pointer">Mobile 390px</button>
+        <button id="btnEmpty" type="button" class="px-2.5 py-1 rounded-lg font-semibold border border-tk-line bg-tk-mist hover:border-tk-red transition cursor-pointer">Empty State</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SIMULATED STAGE -->
+  <div id="protoStage" class="proto-stage bg-white transition-all duration-500">
+
+    <!-- =================================================================
+         SHARED SITE HEADER (Pure White Glass + thin color accents)
+         ================================================================= -->
+    <header class="sticky top-0 z-50 bg-white/95 backdrop-blur-xl border-b border-tk-line">
+      <div id="scrollBar" class="h-[2.5px] w-0 bg-gradient-to-r from-tk-blue via-sky-400 to-tk-red transition-all duration-75"></div>
+
+      <div class="tk-desktop-only border-b border-slate-100 text-[11px] tracking-wider text-tk-muted">
+        <div class="max-w-7xl mx-auto px-6 h-8 flex items-center justify-between">
+          <div class="flex items-center gap-2">
+            <span class="inline-block h-1.5 w-1.5 rounded-full bg-tk-red"></span>
+            <span>Phần mềm · AI · AIoT Chuyển đổi số giáo dục</span>
+          </div>
+          <div class="flex items-center gap-5">
+            <a href="mailto:support@titkul.com" class="hover:text-tk-blue transition">support@titkul.com</a>
+            <a href="tel:0942429989" class="font-bold text-tk-navy hover:text-tk-red transition">Hotline: 094.242.9989</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="max-w-7xl mx-auto px-5 h-[72px] flex items-center justify-between gap-6">
+        <a href="#home" data-view-link="home" class="flex items-center gap-3 shrink-0 group">
+          <img src="../../assets/images/titkul/titkul-company-logo.png" alt="TITKUL" class="h-10 w-auto object-contain transition-transform duration-300 group-hover:scale-105">
+        </a>
+
+        <nav class="tk-desktop-only hidden lg:flex items-center gap-7 text-[14px] font-semibold text-slate-600">
+          <a href="#home" data-view-link="home" class="py-2 relative hover:text-tk-navy after:content-[''] after:absolute after:left-0 after:bottom-0 after:h-[2px] after:w-0 after:bg-tk-red after:transition-all after:duration-300 hover:after:w-full">Trang chủ</a>
+          <a href="#static" data-view-link="static" class="py-2 relative hover:text-tk-navy after:content-[''] after:absolute after:left-0 after:bottom-0 after:h-[2px] after:w-0 after:bg-tk-red after:transition-all after:duration-300 hover:after:w-full">Giới thiệu</a>
+          <a href="#products" data-view-link="products" class="py-2 relative hover:text-tk-navy after:content-[''] after:absolute after:left-0 after:bottom-0 after:h-[2px] after:w-0 after:bg-tk-red after:transition-all after:duration-300 hover:after:w-full">Sản phẩm</a>
+          <a href="#casestudy" data-view-link="casestudy" class="py-2 relative hover:text-tk-navy after:content-[''] after:absolute after:left-0 after:bottom-0 after:h-[2px] after:w-0 after:bg-tk-red after:transition-all after:duration-300 hover:after:w-full">Case Study</a>
+          <a href="#news" data-view-link="news" class="py-2 relative hover:text-tk-navy after:content-[''] after:absolute after:left-0 after:bottom-0 after:h-[2px] after:w-0 after:bg-tk-red after:transition-all after:duration-300 hover:after:w-full">Tin tức</a>
+          <a href="#video" data-view-link="video" class="py-2 relative hover:text-tk-navy after:content-[''] after:absolute after:left-0 after:bottom-0 after:h-[2px] after:w-0 after:bg-tk-red after:transition-all after:duration-300 hover:after:w-full">Video</a>
+        </nav>
+
+        <div class="tk-desktop-only hidden lg:flex items-center gap-3">
+          <a href="#contact" data-view-link="contact" class="group inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-tk-blue hover:bg-tk-blue-dark text-white text-sm font-bold shadow-[0_8px_22px_rgba(18,103,204,0.22)] transition-all hover:-translate-y-0.5">
+            <span>Liên hệ tư vấn</span>
+            <span class="group-hover:translate-x-0.5 transition-transform">→</span>
+          </a>
+        </div>
+
+        <button id="burgerBtn" type="button" class="tk-mobile-only lg:hidden flex flex-col justify-center items-center w-10 h-10 rounded-xl border border-tk-line bg-white cursor-pointer gap-1.5" aria-label="Mở menu">
+          <span class="w-5 h-0.5 bg-tk-navy"></span>
+          <span class="w-5 h-0.5 bg-tk-navy"></span>
+          <span class="w-5 h-0.5 bg-tk-navy"></span>
+        </button>
+      </div>
+
+      <div id="mobileDrawer" class="hidden border-t border-tk-line bg-white px-5 py-4 shadow-xl">
+        <div class="flex flex-col divide-y divide-slate-100 text-sm font-semibold text-tk-navy">
+          <a href="#home" data-view-link="home" class="py-3 flex justify-between">Trang chủ <span class="text-tk-red">→</span></a>
+          <a href="#static" data-view-link="static" class="py-3 flex justify-between">Giới thiệu <span class="text-tk-red">→</span></a>
+          <a href="#products" data-view-link="products" class="py-3 flex justify-between">Sản phẩm <span class="text-tk-red">→</span></a>
+          <a href="#casestudy" data-view-link="casestudy" class="py-3 flex justify-between">Case Study <span class="text-tk-red">→</span></a>
+          <a href="#news" data-view-link="news" class="py-3 flex justify-between">Tin tức <span class="text-tk-red">→</span></a>
+          <a href="#video" data-view-link="video" class="py-3 flex justify-between">Video <span class="text-tk-red">→</span></a>
+          <a href="#contact" data-view-link="contact" class="mt-3 py-3 text-center rounded-full bg-tk-blue text-white">Liên hệ tư vấn ↗</a>
+        </div>
+      </div>
+    </header>
+
+    <!-- =================================================================
+         VIEW 1: TRANG CHỦ — NGẮN GỌN, TỐI GIẢN, TRẮNG >75%
+         (Vì đã có landing page riêng, trang chủ chỉ giới thiệu súc tích & điều hướng)
+         ================================================================= -->
+    <main data-view="home" class="tk-view is-active">
+
+      <!-- Clean White Hero with Subtle Rotating Orbital Accent -->
+      <section class="relative overflow-hidden bg-white tk-grid-light">
+        <div class="absolute -top-28 right-0 w-[440px] h-[440px] rounded-full bg-tk-blue/6 blur-[100px] tk-orb-drift pointer-events-none"></div>
+        <div class="absolute bottom-0 -left-24 w-[360px] h-[360px] rounded-full bg-tk-red/5 blur-[100px] tk-orb-drift pointer-events-none" style="animation-delay:-5s"></div>
+
+        <div class="relative z-10 max-w-7xl mx-auto px-6 py-16 lg:py-24 grid lg:grid-cols-12 gap-12 items-center">
+          <div class="lg:col-span-6 space-y-6">
+            <div class="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-white border border-tk-line shadow-sm text-[11px] font-bold tracking-[0.14em] uppercase text-tk-navy">
+              <span class="relative flex h-2 w-2">
+                <span class="tk-pulse-ring absolute inset-0 rounded-full bg-tk-red"></span>
+                <span class="relative inline-flex rounded-full h-2 w-2 bg-tk-red"></span>
+              </span>
+              <span>TITKUL · Công Nghệ Giáo Dục</span>
+            </div>
+
+            <h1 class="tk-hero-title text-4xl sm:text-5xl lg:text-[58px] font-extrabold tracking-[-0.04em] leading-[1.06] text-tk-navy">
+              Kết nối nhà trường<br>
+              <span class="tk-text-shimmer">bằng công nghệ số</span>
+            </h1>
+
+            <p class="text-base sm:text-lg text-tk-muted leading-relaxed max-w-xl">
+              Công ty Cổ phần TITKUL (thành lập năm 2020 tại TP. Hồ Chí Minh) phát triển phần mềm, AI và AIoT hỗ trợ quản lý giáo dục, kết nối gia đình – nhà trường và đồng hành thực tế cùng các đơn vị.
+            </p>
+
+            <div class="flex flex-wrap items-center gap-3.5 pt-2">
+              <a href="#products" data-view-link="products" class="group inline-flex items-center gap-2.5 px-7 py-3.5 rounded-full bg-tk-blue hover:bg-tk-blue-dark text-white font-bold text-sm shadow-[0_12px_28px_rgba(18,103,204,0.24)] transition-all hover:-translate-y-0.5">
+                <span>Xem hệ sinh thái</span>
+                <span class="group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform">↗</span>
+              </a>
+              <a href="#casestudy" data-view-link="casestudy" class="inline-flex items-center gap-2 px-6 py-3.5 rounded-full bg-white border border-tk-line hover:border-tk-red text-tk-navy font-bold text-sm transition-all hover:-translate-y-0.5">
+                <span class="text-tk-red">●</span>
+                <span>Hợp tác &amp; Offline thực tế</span>
+              </a>
+            </div>
+          </div>
+
+          <!-- Clean Rotating Orbital Accent Showcase -->
+          <div class="lg:col-span-6 relative flex items-center justify-center min-h-[380px] lg:min-h-[440px]">
+            <div class="tk-orbit-stage relative w-[400px] h-[400px] flex items-center justify-center">
+              <!-- Delicate Dashed Orbital Ring -->
+              <div class="tk-orbit-ring absolute inset-0 rounded-full border border-dashed border-tk-blue/25 tk-spin-slow">
+                <button type="button" data-open-cf="0" class="tk-orbit-node absolute -top-4 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full bg-white border border-tk-line shadow-md text-[11px] font-bold text-tk-navy hover:border-tk-blue transition cursor-pointer whitespace-nowrap flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-tk-blue"></span>Web Quản Lý</button>
+                <button type="button" data-open-cf="1" class="tk-orbit-node absolute bottom-8 -left-5 px-3.5 py-1.5 rounded-full bg-white border border-tk-line shadow-md text-[11px] font-bold text-tk-navy hover:border-tk-blue transition cursor-pointer whitespace-nowrap flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>HDSchool</button>
+                <button type="button" data-open-cf="2" class="tk-orbit-node absolute bottom-8 -right-4 px-3.5 py-1.5 rounded-full bg-white border border-tk-line shadow-md text-[11px] font-bold text-tk-navy hover:border-tk-red transition cursor-pointer whitespace-nowrap flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-tk-red"></span>H2School</button>
+                <button type="button" data-open-cf="3" class="tk-orbit-node absolute top-1/2 -right-7 -translate-y-1/2 px-3.5 py-1.5 rounded-full bg-white border border-tk-line shadow-md text-[11px] font-bold text-tk-navy hover:border-tk-blue transition cursor-pointer whitespace-nowrap flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>MiniApp</button>
+              </div>
+              <div class="absolute inset-9 rounded-full border border-tk-line tk-spin-rev pointer-events-none">
+                <span class="absolute top-0 left-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full bg-tk-red"></span>
+                <span class="absolute bottom-0 left-1/2 -translate-x-1/2 translate-y-1/2 w-2 h-2 rounded-full bg-tk-blue"></span>
+              </div>
+
+              <!-- Crisp White Framed Preview with Thin Rotating Beam Border -->
+              <div data-tilt class="tk-tilt relative z-20 w-[300px] sm:w-[340px] tk-beam-card shadow-[0_24px_60px_rgba(7,27,67,0.12)] tk-float">
+                <div class="rounded-[18px] overflow-hidden bg-white">
+                  <div class="px-3 py-2 bg-slate-50 border-b border-tk-line flex items-center gap-1.5">
+                    <span class="w-2 h-2 rounded-full bg-tk-red"></span>
+                    <span class="w-2 h-2 rounded-full bg-amber-400"></span>
+                    <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                    <span class="ml-2 text-[10px] font-semibold text-tk-muted">TITKUL · Hệ sinh thái số</span>
+                  </div>
+                  <img src="../../assets/images/titkul/section-4/website-quan-ly-truong-hoc/website-new-03.jpeg" alt="Giao diện Website quản lý trường học TITKUL" class="w-full h-[196px] object-cover object-top">
+                </div>
+                <div class="tk-tilt-shine"></div>
+              </div>
+
+              <!-- Floating Mini Phone Frame -->
+              <div class="absolute z-30 -bottom-2 -right-2 w-[96px] p-1 rounded-[18px] bg-white border border-tk-line shadow-[0_18px_40px_rgba(7,27,67,0.18)] tk-float-tilt">
+                <img src="../../assets/images/titkul/section-4/hd-school/hd-school-01.jpeg" alt="HDSchool" class="w-full rounded-[14px]">
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Ultra-Light Marquee Strip (White Dominant) -->
+      <div class="tk-marquee-wrap overflow-hidden bg-white border-y border-tk-line py-3.5">
+        <div class="tk-marquee-track items-center gap-10 text-xs font-bold uppercase tracking-[0.16em] text-tk-muted whitespace-nowrap">
+          <span>Website Quản Lý Trường Học</span><span class="text-tk-red inline-block tk-spin-fast">✦</span>
+          <span>Ứng dụng HDSchool</span><span class="text-tk-blue inline-block tk-spin-fast">◆</span>
+          <span>Ứng dụng H2School</span><span class="text-tk-red inline-block tk-spin-fast">✦</span>
+          <span>Zalo MiniApp Giáo Dục</span><span class="text-tk-blue inline-block tk-spin-fast">◆</span>
+          <span>Hợp tác &amp; Tập huấn trực tiếp</span><span class="text-tk-red inline-block tk-spin-fast">✦</span>
+          <span>Phần mềm · AI · AIoT</span><span class="text-tk-blue inline-block tk-spin-fast">◆</span>
+          <!-- Duplicate -->
+          <span>Website Quản Lý Trường Học</span><span class="text-tk-red inline-block tk-spin-fast">✦</span>
+          <span>Ứng dụng HDSchool</span><span class="text-tk-blue inline-block tk-spin-fast">◆</span>
+          <span>Ứng dụng H2School</span><span class="text-tk-red inline-block tk-spin-fast">✦</span>
+          <span>Zalo MiniApp Giáo Dục</span><span class="text-tk-blue inline-block tk-spin-fast">◆</span>
+          <span>Hợp tác &amp; Tập huấn trực tiếp</span><span class="text-tk-red inline-block tk-spin-fast">✦</span>
+          <span>Phần mềm · AI · AIoT</span><span class="text-tk-blue inline-block tk-spin-fast">◆</span>
+        </div>
+      </div>
+
+      <!-- Brief 4-Product Overview Snapshot -->
+      <section class="tk-pad-sec py-20 bg-white">
+        <div class="max-w-7xl mx-auto px-6">
+          <div class="tk-reveal flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
+            <div>
+              <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-blue mb-2 flex items-center gap-2"><span class="w-5 h-[2px] bg-tk-red"></span>Giải Pháp Tổng Quan</p>
+              <h2 class="tk-sec-title text-3xl sm:text-4xl font-extrabold text-tk-navy tracking-tight">Bốn nền tảng cốt lõi</h2>
+            </div>
+            <a href="#products" data-view-link="products" class="text-sm font-bold text-tk-blue hover:text-tk-red transition">Khám phá chi tiết tất cả →</a>
+          </div>
+
+          <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-5 data-content">
+            <button type="button" data-product-jump="website" class="tk-reveal group text-left p-5 rounded-2xl bg-white border border-tk-line hover:border-tk-blue/50 hover:shadow-[0_16px_36px_rgba(7,27,67,0.08)] transition-all hover:-translate-y-1 cursor-pointer">
+              <div class="h-36 rounded-xl bg-tk-mist border border-slate-100 p-2 flex items-center justify-center mb-4 overflow-hidden">
+                <img src="../../assets/images/titkul/section-4/website-quan-ly-truong-hoc/website-new-03.jpeg" alt="Website Quản Lý" class="h-full w-auto object-contain rounded group-hover:scale-105 transition-transform duration-500">
+              </div>
+              <span class="text-[10px] font-bold uppercase tracking-widest text-tk-blue">Desktop Web</span>
+              <h3 class="text-base font-extrabold text-tk-navy mt-1">Website Quản Lý</h3>
+              <p class="text-xs text-tk-muted mt-1 leading-relaxed">Cổng điều hành tổng thể dành cho Ban Giám Hiệu, giáo viên và bộ phận bếp bán trú trên trình duyệt.</p>
+            </button>
+
+            <button type="button" data-product-jump="hdschool" class="tk-reveal group text-left p-5 rounded-2xl bg-white border border-tk-line hover:border-tk-blue/50 hover:shadow-[0_16px_36px_rgba(7,27,67,0.08)] transition-all hover:-translate-y-1 cursor-pointer">
+              <div class="h-36 rounded-xl bg-tk-mist border border-slate-100 p-2 flex items-center justify-center mb-4 overflow-hidden">
+                <img src="../../assets/images/titkul/section-4/hd-school/hd-school-01.jpeg" alt="HDSchool" class="h-full w-auto object-contain rounded group-hover:scale-105 transition-transform duration-500">
+              </div>
+              <span class="text-[10px] font-bold uppercase tracking-widest text-tk-blue">Mobile App</span>
+              <h3 class="text-base font-extrabold text-tk-navy mt-1">HDSchool</h3>
+              <p class="text-xs text-tk-muted mt-1 leading-relaxed">Ứng dụng di động giúp phụ huynh theo dõi điểm danh, báo bài, bảng điểm và gửi đơn nghỉ phép nhanh chóng.</p>
+            </button>
+
+            <button type="button" data-product-jump="h2school" class="tk-reveal group text-left p-5 rounded-2xl bg-white border border-tk-line hover:border-tk-red/50 hover:shadow-[0_16px_36px_rgba(7,27,67,0.08)] transition-all hover:-translate-y-1 cursor-pointer">
+              <div class="h-36 rounded-xl bg-tk-mist border border-slate-100 p-2 flex items-center justify-center mb-4 overflow-hidden">
+                <img src="../../docs/antigravity-reference/all-user-images/H2School/01-brand-phone.png" alt="H2School" class="h-full w-auto object-contain rounded group-hover:scale-105 transition-transform duration-500">
+              </div>
+              <span class="text-[10px] font-bold uppercase tracking-widest text-tk-red">Mầm Non App</span>
+              <h3 class="text-base font-extrabold text-tk-navy mt-1">H2School</h3>
+              <p class="text-xs text-tk-muted mt-1 leading-relaxed">Nền tảng thân thiện cho khối mầm non với luồng theo dõi tăng trưởng, duyệt đơn và điểm danh giáo viên.</p>
+            </button>
+
+            <button type="button" data-product-jump="miniapp" class="tk-reveal group text-left p-5 rounded-2xl bg-white border border-tk-line hover:border-tk-blue/50 hover:shadow-[0_16px_36px_rgba(7,27,67,0.08)] transition-all hover:-translate-y-1 cursor-pointer">
+              <div class="h-36 rounded-xl bg-tk-mist border border-slate-100 p-2 flex items-center justify-center mb-4 overflow-hidden">
+                <img src="../../assets/images/titkul/section-4/miniapp/miniapp-new-01.webp" alt="MiniApp" class="h-full w-auto object-contain rounded group-hover:scale-105 transition-transform duration-500">
+              </div>
+              <span class="text-[10px] font-bold uppercase tracking-widest text-tk-blue">Zalo MiniApp</span>
+              <h3 class="text-base font-extrabold text-tk-navy mt-1">TITKUL MiniApp</h3>
+              <p class="text-xs text-tk-muted mt-1 leading-relaxed">Mở trực tiếp trên Zalo không cần cài đặt thêm ứng dụng để xem thực đơn tuần, sổ bé ngoan và chỉ số BMI.</p>
+            </button>
+          </div>
+
+          <div class="tk-reveal mt-10 p-7 sm:p-8 rounded-3xl bg-tk-mist border border-tk-line grid lg:grid-cols-12 gap-6 items-center">
+            <div class="lg:col-span-4">
+              <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-red mb-1.5">Đôi Nét Về Cách Làm</p>
+              <h3 class="text-xl font-extrabold text-tk-navy leading-snug">Công nghệ đi cùng nhịp vận hành thực tế tại trường học</h3>
+            </div>
+            <div class="lg:col-span-8 space-y-2.5 text-sm text-tk-muted leading-relaxed">
+              <p>Mỗi sản phẩm trong hệ sinh thái TITKUL được xây dựng nhằm giải quyết các công việc diễn ra hàng ngày tại trường học: quản lý chuyên cần, theo dõi sức khỏe và dinh dưỡng bán trú, cập nhật sổ bé ngoan và gửi thông báo rõ ràng tới gia đình.</p>
+              <p>Thay vì tách rời thành nhiều công cụ rời rạc, nhà trường có thể chọn đúng phân hệ phù hợp với quy mô hiện tại và mở rộng dần theo từng giai đoạn năm học.</p>
+            </div>
+          </div>
+
+          <div class="tk-empty data-empty hidden p-10 text-center rounded-2xl border border-dashed border-slate-300 bg-tk-mist">
+            <p class="text-sm font-bold text-tk-navy">Chưa có sản phẩm nổi bật (<code>$sanpham_nb</code> trống).</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Brief Directory Highlights (Linking straight to Case Study, About, News) -->
+      <section class="tk-pad-sec py-20 bg-tk-mist border-t border-tk-line">
+        <div class="max-w-7xl mx-auto px-6">
+          <div class="tk-reveal mb-10 max-w-2xl">
+            <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-blue mb-2 flex items-center gap-2"><span class="w-5 h-[2px] bg-tk-blue"></span>Khám Phá Thêm Về TITKUL</p>
+            <h2 class="tk-sec-title text-3xl sm:text-4xl font-extrabold text-tk-navy">Câu chuyện, con người &amp; hoạt động</h2>
+          </div>
+
+          <div class="grid md:grid-cols-3 gap-6">
+            <a href="#casestudy" data-view-link="casestudy" data-tilt class="tk-reveal tk-tilt group rounded-2xl bg-white border border-tk-line overflow-hidden hover:border-tk-red/40 hover:shadow-xl transition flex flex-col">
+              <div class="h-48 overflow-hidden relative">
+                <img src="../../assets/images/titkul/practical/digital-transformation-event.png" alt="Hoạt động hợp tác offline" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700">
+                <span class="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-white/95 text-tk-red text-[10px] font-bold uppercase tracking-wider shadow-sm">Case Study</span>
+              </div>
+              <div class="p-6 flex-1 flex flex-col">
+                <h3 class="text-lg font-extrabold text-tk-navy mb-2">Hợp tác thực tế &amp; Offline</h3>
+                <p class="text-sm text-tk-muted flex-1">Hình ảnh TITKUL đồng hành tại các ngày hội chuyển đổi số, tập huấn giáo viên và sự kiện tại trường.</p>
+                <span class="mt-4 text-sm font-bold text-tk-blue group-hover:text-tk-red transition">Xem hành trình thực tế →</span>
+              </div>
+            </a>
+
+            <a href="#static" data-view-link="static" data-tilt class="tk-reveal tk-tilt group rounded-2xl bg-white border border-tk-line overflow-hidden hover:border-tk-blue/40 hover:shadow-xl transition flex flex-col">
+              <div class="h-48 overflow-hidden relative">
+                <img src="../../assets/images/titkul/practical/titkul-solutions-booth.png" alt="Giới thiệu TITKUL" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700">
+                <span class="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-white/95 text-tk-blue text-[10px] font-bold uppercase tracking-wider shadow-sm">Giới thiệu</span>
+              </div>
+              <div class="p-6 flex-1 flex flex-col">
+                <h3 class="text-lg font-extrabold text-tk-navy mb-2">Câu chuyện &amp; tầm nhìn TITKUL</h3>
+                <p class="text-sm text-tk-muted flex-1">Lịch sử hình thành từ 2020, sứ mệnh, giá trị cốt lõi, năng lực AI/AIoT và hồ sơ pháp lý.</p>
+                <span class="mt-4 text-sm font-bold text-tk-blue group-hover:text-tk-red transition">Tìm hiểu về chúng tôi →</span>
+              </div>
+            </a>
+
+            <a href="#news" data-view-link="news" data-tilt class="tk-reveal tk-tilt group rounded-2xl bg-white border border-tk-line overflow-hidden hover:border-tk-blue/40 hover:shadow-xl transition flex flex-col">
+              <div class="h-48 overflow-hidden relative">
+                <img src="../../assets/images/titkul/practical/school-training.png" alt="Tin tức hoạt động" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700">
+                <span class="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-white/95 text-tk-navy text-[10px] font-bold uppercase tracking-wider shadow-sm">Tin tức</span>
+              </div>
+              <div class="p-6 flex-1 flex flex-col">
+                <h3 class="text-lg font-extrabold text-tk-navy mb-2">Tin tức &amp; cập nhật mới</h3>
+                <p class="text-sm text-tk-muted flex-1">Hoạt động nổi bật, hướng dẫn sử dụng và thông tin mới nhất từ đội ngũ TITKUL.</p>
+                <span class="mt-4 text-sm font-bold text-tk-blue group-hover:text-tk-red transition">Đọc tin mới nhất →</span>
+              </div>
+            </a>
+          </div>
+        </div>
+      </section>
+
+      <!-- Minimal White CTA Strip -->
+      <section class="py-16 bg-white border-t border-tk-line">
+        <div class="max-w-7xl mx-auto px-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+          <div>
+            <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-red mb-2">Cùng bắt đầu</p>
+            <h2 class="text-2xl sm:text-3xl font-extrabold text-tk-navy">Đặt lịch trao đổi trực tiếp cùng đội ngũ TITKUL</h2>
+          </div>
+          <div class="flex flex-wrap gap-3">
+            <button id="heroOpenCoverflow" type="button" class="px-5 py-3 rounded-full border border-tk-line hover:border-tk-blue text-tk-navy text-sm font-bold transition cursor-pointer flex items-center gap-2"><span class="text-tk-red tk-spin-medium inline-block">✦</span>3D Showcase</button>
+            <a href="#contact" data-view-link="contact" class="px-7 py-3 rounded-full bg-tk-blue hover:bg-tk-blue-dark text-white text-sm font-bold shadow-md transition">Liên hệ ngay ↗</a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- =================================================================
+         VIEW 2: CASE STUDY — DÀI, CHI TIẾT, THUẦN HỢP TÁC TRƯỜNG HỌC & OFFLINE
+         (Không nói về tính năng sản phẩm; 100% ảnh hoạt động/offline thực tế!)
+         ================================================================= -->
+    <section data-view="casestudy" class="tk-view bg-white">
+      <!-- White Editorial Hero -->
+      <div class="relative overflow-hidden bg-white tk-dot-light border-b border-tk-line py-20 lg:py-24">
+        <div class="absolute -right-24 -top-24 w-96 h-96 rounded-full border border-dashed border-tk-blue/20 tk-spin-slow pointer-events-none"></div>
+        <div class="relative z-10 max-w-7xl mx-auto px-6 grid lg:grid-cols-12 gap-12 items-center">
+          <div class="lg:col-span-7 space-y-5">
+            <span class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-tk-red-soft text-tk-red text-[11px] font-bold uppercase tracking-[0.16em]">
+              <span class="w-1.5 h-1.5 rounded-full bg-tk-red animate-pulse"></span>Thực Tế Đồng Hành &amp; Sự Kiện Offline
+            </span>
+            <h1 class="tk-hero-title text-4xl sm:text-5xl lg:text-[54px] font-extrabold tracking-tight text-tk-navy leading-[1.08]">
+              Hành trình TITKUL <span class="tk-text-shimmer">bước vào thực tế</span> cùng nhà trường &amp; cộng đồng
+            </h1>
+            <p class="text-base sm:text-lg text-tk-muted leading-relaxed max-w-2xl">
+              Trang này ghi lại những buổi làm việc trực tiếp, tập huấn giáo viên, gian hàng trải nghiệm và sự kiện chuyển đổi số mà đội ngũ TITKUL đã trực tiếp tham gia cùng các đơn vị, nhà trường và đối tác.
+            </p>
+            <div class="flex flex-wrap gap-3 pt-2">
+              <a href="#cs-offline-stories" class="px-6 py-3 rounded-full bg-tk-blue text-white text-sm font-bold shadow-md hover:bg-tk-blue-dark transition">Xem hoạt động offline ↓</a>
+              <a href="#cs-gallery" class="px-6 py-3 rounded-full border border-tk-line text-tk-navy text-sm font-bold hover:border-tk-red transition">Thư viện ảnh thực tế</a>
+            </div>
+          </div>
+
+          <div class="lg:col-span-5 relative">
+            <div class="tk-beam-card shadow-[0_24px_60px_rgba(7,27,67,0.12)]">
+              <div class="rounded-[18px] overflow-hidden bg-white p-2">
+                <img src="../../assets/images/titkul/practical/digital-transformation-event.png" alt="TITKUL tại Ngày hội Chuyển đổi số Phường An Hội Tây" class="w-full h-[290px] object-cover rounded-[12px]">
+                <div class="px-3 py-3 flex items-center justify-between text-xs">
+                  <span class="font-bold text-tk-navy">Ngày hội Chuyển đổi số · 10/10/2026</span>
+                  <span class="text-tk-red font-bold">TP.HCM</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Offline Activity Highlights Strip (Honest, no fabricated numbers) -->
+      <div class="border-b border-tk-line bg-tk-mist py-10">
+        <div class="max-w-7xl mx-auto px-6 grid sm:grid-cols-2 lg:grid-cols-4 gap-6">
+          <div class="bg-white rounded-2xl p-6 border border-tk-line">
+            <span class="text-xs font-bold uppercase tracking-widest text-tk-blue">01 · Sự kiện địa phương</span>
+            <h3 class="text-base font-extrabold text-tk-navy mt-2">Ngày hội Chuyển đổi số</h3>
+            <p class="text-xs text-tk-muted mt-1">Tham gia trực tiếp cùng chính quyền, đơn vị và cộng đồng tại TP.HCM.</p>
+          </div>
+          <div class="bg-white rounded-2xl p-6 border border-tk-line">
+            <span class="text-xs font-bold uppercase tracking-widest text-tk-red">02 · Trực tiếp tại trường</span>
+            <h3 class="text-base font-extrabold text-tk-navy mt-2">Tập huấn &amp; đồng hành</h3>
+            <p class="text-xs text-tk-muted mt-1">Tổ chức buổi hướng dẫn và trao đổi nghiệp vụ cùng tập thể giáo viên.</p>
+          </div>
+          <div class="bg-white rounded-2xl p-6 border border-tk-line">
+            <span class="text-xs font-bold uppercase tracking-widest text-tk-blue">03 · Gian hàng trải nghiệm</span>
+            <h3 class="text-base font-extrabold text-tk-navy mt-2">Trình diễn thiết bị thực tế</h3>
+            <p class="text-xs text-tk-muted mt-1">Mời Ban Giám Hiệu, thầy cô và khách tham quan trực tiếp thao tác tại chỗ.</p>
+          </div>
+          <div class="bg-white rounded-2xl p-6 border border-tk-line">
+            <span class="text-xs font-bold uppercase tracking-widest text-tk-red">04 · Kết nối đối tác</span>
+            <h3 class="text-base font-extrabold text-tk-navy mt-2">Phối hợp hệ sinh thái</h3>
+            <p class="text-xs text-tk-muted mt-1">Giao lưu cùng các đơn vị công nghệ và tổ chức giáo dục trong các hội thảo.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- LONG ALTERNATING REAL-WORLD OFFLINE STORIES -->
+      <div id="cs-offline-stories" class="max-w-7xl mx-auto px-6 py-24 space-y-24 data-content">
+        <div class="tk-reveal text-center max-w-3xl mx-auto space-y-3">
+          <p class="text-[11px] font-bold uppercase tracking-[0.18em] text-tk-blue">Nhật Ký Hợp Tác &amp; Offline</p>
+          <h2 class="tk-sec-title text-3xl sm:text-4xl lg:text-5xl font-extrabold text-tk-navy">Những buổi gặp gỡ ngoài đời thực</h2>
+          <p class="text-tk-muted leading-relaxed">Mỗi sự kiện và chuyến làm việc trực tiếp giúp TITKUL lắng nghe rõ hơn nhu cầu thực tế của nhà trường, giáo viên và phụ huynh. Thay vì chỉ dừng lại ở phần mềm trực tuyến, đội ngũ chúng tôi luôn chọn cách xuất hiện tận nơi để đồng hành, quan sát quy trình vận hành thật và tiếp thu phản hồi thẳng thắn từ người trực tiếp sử dụng.</p>
+        </div>
+
+        <!-- Story 1 -->
+        <article class="tk-reveal grid lg:grid-cols-12 gap-10 lg:gap-14 items-center">
+          <div class="lg:col-span-6 group cursor-zoom-in" data-lightbox="../../assets/images/titkul/practical/digital-transformation-event.png" data-caption="TITKUL tham gia Ngày hội Chuyển đổi số Phường An Hội Tây (10/10/2026)">
+            <div class="rounded-3xl overflow-hidden border border-tk-line bg-white p-2.5 shadow-[0_18px_48px_rgba(7,27,67,0.08)]">
+              <img src="../../assets/images/titkul/practical/digital-transformation-event.png" alt="Ngày hội Chuyển đổi số Phường An Hội Tây" class="w-full h-[340px] object-cover rounded-2xl group-hover:scale-105 transition-transform duration-700">
+            </div>
+          </div>
+          <div class="lg:col-span-6 space-y-5">
+            <div class="flex items-center gap-3">
+              <span class="px-3 py-1 rounded-full bg-tk-blue-soft text-tk-blue text-xs font-bold uppercase tracking-wider">Sự kiện cộng đồng</span>
+              <span class="text-xs font-semibold text-tk-muted">10/10/2026 · Phường An Hội Tây</span>
+            </div>
+            <h3 class="text-3xl font-extrabold text-tk-navy leading-tight">Tham gia Ngày hội Chuyển đổi số Quốc gia tại địa phương</h3>
+            <p class="text-tk-muted leading-relaxed">
+              TITKUL vinh dự đồng hành và được ghi nhận tại Ngày hội Chuyển đổi số Phường An Hội Tây (TP.HCM). Đây là dịp kết nối trực tiếp giữa cơ quan địa phương, đơn vị công nghệ và các trường học trên địa bàn để trao đổi về mục tiêu ứng dụng dữ liệu số thực chất, lấy sự thuận tiện của người dùng làm trọng tâm.
+            </p>
+            <p class="text-sm text-tk-muted leading-relaxed">
+              Thông qua hoạt động gặp gỡ trực tiếp trên sân khấu và khu vực kết nối đại biểu, đội ngũ TITKUL lắng nghe thêm nhiều góc nhìn về việc triển khai công nghệ đồng bộ giữa gia đình, nhà trường và chính quyền cơ sở.
+            </p>
+            <div class="grid sm:grid-cols-2 gap-4 pt-2">
+              <div class="p-4 rounded-xl bg-tk-mist border border-tk-line">
+                <span class="text-[10px] font-bold uppercase tracking-widest text-tk-blue">Hoạt động chính</span>
+                <p class="text-sm font-semibold text-tk-navy mt-1">Trao đổi mô hình chuyển đổi số &amp; nhận giấy ghi nhận đồng hành</p>
+              </div>
+              <div class="p-4 rounded-xl bg-tk-mist border border-tk-line">
+                <span class="text-[10px] font-bold uppercase tracking-widest text-tk-red">Ý nghĩa</span>
+                <p class="text-sm font-semibold text-tk-navy mt-1">Gắn kết công nghệ với nhu cầu quản lý thực tế tại cơ sở</p>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Story 2 (Flipped) -->
+        <article class="tk-reveal grid lg:grid-cols-12 gap-10 lg:gap-14 items-center">
+          <div class="lg:col-span-6 order-2 lg:order-1 space-y-5">
+            <div class="flex items-center gap-3">
+              <span class="px-3 py-1 rounded-full bg-tk-red-soft text-tk-red text-xs font-bold uppercase tracking-wider">Tại sân trường</span>
+              <span class="text-xs font-semibold text-tk-muted">Ngày hội STEM &amp; Sáng tạo</span>
+            </div>
+            <h3 class="text-3xl font-extrabold text-tk-navy leading-tight">Trình diễn trực tiếp &amp; lắng nghe góp ý từ thầy cô ngay tại trường</h3>
+            <p class="text-tk-muted leading-relaxed">
+              Trong không gian ngày hội STEM và Sáng tạo tại trường học, nhân sự TITKUL trực tiếp cầm máy, hướng dẫn Ban Giám Hiệu và giáo viên thao tác thử nghiệm. Từng câu hỏi thực tế về quy trình buổi sáng, giờ đón trẻ, thao tác quét thẻ hay trải nghiệm phụ huynh đều được ghi nhận ngay tại chỗ.
+            </p>
+            <p class="text-sm text-tk-muted leading-relaxed">
+              Những góp ý thẳng thắn từ các buổi demo trực tiếp giúp đội ngũ kỹ thuật tối ưu lại từng bước thao tác để công cụ trở nên dễ hiểu, gần gũi với cả thầy cô bận rộn và phụ huynh ở nhiều độ tuổi khác nhau.
+            </p>
+            <blockquote class="p-5 rounded-2xl bg-tk-mist border-l-4 border-tk-red text-sm text-tk-navy leading-relaxed italic">
+              “Chỉ khi đứng trực tiếp ở sân trường, trò chuyện cùng thầy cô và quan sát nhịp vận hành thật thì giải pháp mới thật sự dễ dùng.”
+            </blockquote>
+          </div>
+          <div class="lg:col-span-6 order-1 lg:order-2 group cursor-zoom-in" data-lightbox="../../assets/images/titkul/practical/school-solution-demo.png" data-caption="Đội ngũ TITKUL hướng dẫn trải nghiệm trực tiếp tại ngày hội STEM trong trường học">
+            <div class="rounded-3xl overflow-hidden border border-tk-line bg-white p-2.5 shadow-[0_18px_48px_rgba(7,27,67,0.08)]">
+              <img src="../../assets/images/titkul/practical/school-solution-demo.png" alt="Trình diễn tại sân trường" class="w-full h-[340px] object-cover rounded-2xl group-hover:scale-105 transition-transform duration-700">
+            </div>
+          </div>
+        </article>
+
+        <!-- Story 3 -->
+        <article class="tk-reveal grid lg:grid-cols-12 gap-10 lg:gap-14 items-center">
+          <div class="lg:col-span-6 group cursor-zoom-in" data-lightbox="../../assets/images/titkul/practical/school-training.png" data-caption="Buổi tập huấn trực tiếp cùng tập thể giáo viên tại trường">
+            <div class="rounded-3xl overflow-hidden border border-tk-line bg-white p-2.5 shadow-[0_18px_48px_rgba(7,27,67,0.08)]">
+              <img src="../../assets/images/titkul/practical/school-training.png" alt="Buổi tập huấn giáo viên trực tiếp" class="w-full h-[340px] object-cover rounded-2xl group-hover:scale-105 transition-transform duration-700">
+            </div>
+          </div>
+          <div class="lg:col-span-6 space-y-5">
+            <div class="flex items-center gap-3">
+              <span class="px-3 py-1 rounded-full bg-tk-blue-soft text-tk-blue text-xs font-bold uppercase tracking-wider">Tập huấn Offline</span>
+              <span class="text-xs font-semibold text-tk-muted">Đào tạo trực tiếp tại đơn vị</span>
+            </div>
+            <h3 class="text-3xl font-extrabold text-tk-navy leading-tight">Cầm tay chỉ việc cùng tập thể giáo viên trong từng buổi tập huấn</h3>
+            <p class="text-tk-muted leading-relaxed">
+              Thay vì chỉ gửi tài liệu hướng dẫn từ xa, đội ngũ kỹ thuật và triển khai TITKUL đến tận phòng họp của từng trường để tổ chức tập huấn trực tiếp, giải đáp thắc mắc và cùng thầy cô làm quen từng bước trước khi áp dụng chính thức.
+            </p>
+            <p class="text-sm text-tk-muted leading-relaxed">
+              Nội dung buổi tập huấn luôn được điều chỉnh sát với vai trò của từng nhóm người dùng — từ Ban Giám Hiệu cần theo dõi tổng hợp, giáo viên cần thao tác nhanh trong giờ học đến bộ phận bán trú cần cập nhật thông tin thực đơn hàng ngày.
+            </p>
+            <div class="flex flex-wrap gap-2">
+              <span class="px-3.5 py-1.5 rounded-full bg-white border border-tk-line text-xs font-bold text-tk-navy">Khảo sát thực tế</span>
+              <span class="px-3.5 py-1.5 rounded-full bg-white border border-tk-line text-xs font-bold text-tk-navy">Tập huấn trực tiếp</span>
+              <span class="px-3.5 py-1.5 rounded-full bg-white border border-tk-line text-xs font-bold text-tk-navy">Hỗ trợ sau triển khai</span>
+            </div>
+          </div>
+        </article>
+
+        <!-- Story 4 (Flipped) -->
+        <article class="tk-reveal grid lg:grid-cols-12 gap-10 lg:gap-14 items-center">
+          <div class="lg:col-span-6 order-2 lg:order-1 space-y-5">
+            <div class="flex items-center gap-3">
+              <span class="px-3 py-1 rounded-full bg-tk-red-soft text-tk-red text-xs font-bold uppercase tracking-wider">Gian hàng lưu động</span>
+              <span class="text-xs font-semibold text-tk-muted">Chương trình cộng đồng TP.HCM</span>
+            </div>
+            <h3 class="text-3xl font-extrabold text-tk-navy leading-tight">Gian hàng trải nghiệm ngoài trời cùng đoàn thể &amp; phụ huynh</h3>
+            <p class="text-tk-muted leading-relaxed">
+              Đội ngũ trẻ của TITKUL chủ động mang các mô hình trưng bày trực quan tới các chương trình cộng đồng tại TP.HCM, giới thiệu cách ứng dụng công nghệ vào môi trường học đường một cách gần gũi, dễ tiếp cận với mọi lứa tuổi.
+            </p>
+            <p class="text-sm text-tk-muted leading-relaxed">
+              Tại đây, phụ huynh và khách tham quan có thể đặt câu hỏi trực tiếp, xem mô hình kiosk, bảng giới thiệu và trao đổi cởi mở về những trăn trở thường gặp trong quá trình phối hợp giữa gia đình và nhà trường.
+            </p>
+          </div>
+          <div class="lg:col-span-6 order-1 lg:order-2 group cursor-zoom-in" data-lightbox="../../assets/images/titkul/practical/titkul-solutions-booth.png" data-caption="Gian hàng trải nghiệm thực tế của TITKUL tại chương trình cộng đồng TP.HCM">
+            <div class="rounded-3xl overflow-hidden border border-tk-line bg-white p-2.5 shadow-[0_18px_48px_rgba(7,27,67,0.08)]">
+              <img src="../../assets/images/titkul/practical/titkul-solutions-booth.png" alt="Gian hàng ngoài trời TITKUL" class="w-full h-[340px] object-cover rounded-2xl group-hover:scale-105 transition-transform duration-700">
+            </div>
+          </div>
+        </article>
+
+        <!-- Story 5 -->
+        <article class="tk-reveal grid lg:grid-cols-12 gap-10 lg:gap-14 items-center">
+          <div class="lg:col-span-6 group cursor-zoom-in" data-lightbox="../../assets/images/titkul/practical/titkul-display-team.png" data-caption="TITKUL kết nối cùng đại biểu và đối tác công nghệ tại gian hàng Chuyển đổi số">
+            <div class="rounded-3xl overflow-hidden border border-tk-line bg-white p-2.5 shadow-[0_18px_48px_rgba(7,27,67,0.08)]">
+              <img src="../../assets/images/titkul/practical/titkul-display-team.png" alt="Gặp gỡ đại biểu và đối tác" class="w-full h-[340px] object-cover rounded-2xl group-hover:scale-105 transition-transform duration-700">
+            </div>
+          </div>
+          <div class="lg:col-span-6 space-y-5">
+            <div class="flex items-center gap-3">
+              <span class="px-3 py-1 rounded-full bg-tk-blue-soft text-tk-blue text-xs font-bold uppercase tracking-wider">Đối tác &amp; Đại biểu</span>
+              <span class="text-xs font-semibold text-tk-muted">Phối hợp hệ sinh thái số</span>
+            </div>
+            <h3 class="text-3xl font-extrabold text-tk-navy leading-tight">Đồng hành cùng đại biểu, nhà quản lý và các đối tác công nghệ</h3>
+            <p class="text-tk-muted leading-relaxed">
+              Quá trình chuyển đổi số đòi hỏi sự phối hợp giữa nhiều đơn vị. TITKUL thường xuyên hiện diện tại các gian hàng liên kết cùng các đối tác viễn thông, chữ ký số (như VNPT SmartCA xuất hiện trong ảnh sự kiện) và đại diện các đơn vị giáo dục để mở rộng khả năng kết nối đồng bộ.
+            </p>
+            <p class="text-sm text-tk-muted leading-relaxed">
+              Sự hợp tác cởi mở giữa nhiều đơn vị giúp nhà trường tiếp cận một hệ sinh thái liền mạch hơn, từ hạ tầng kết nối, xác thực số đến công cụ phục vụ quản lý và tương tác phụ huynh.
+            </p>
+          </div>
+        </article>
+
+        <!-- Story 6 (Flipped) -->
+        <article class="tk-reveal grid lg:grid-cols-12 gap-10 lg:gap-14 items-center">
+          <div class="lg:col-span-6 order-2 lg:order-1 space-y-5">
+            <div class="flex items-center gap-3">
+              <span class="px-3 py-1 rounded-full bg-tk-red-soft text-tk-red text-xs font-bold uppercase tracking-wider">Triển lãm chuyên ngành</span>
+              <span class="text-xs font-semibold text-tk-muted">Khách tham quan trải nghiệm trực tiếp</span>
+            </div>
+            <h3 class="text-3xl font-extrabold text-tk-navy leading-tight">Gặp gỡ khách hàng &amp; giáo viên tại không gian triển lãm TITKUL</h3>
+            <p class="text-tk-muted leading-relaxed">
+              Tại gian hàng trưng bày của Công ty Cổ phần TITKUL, phụ huynh, học sinh và cán bộ quản lý có thể trực tiếp trải nghiệm tương tác tại quầy và trao đổi bài toán thực tế ngay cùng đội ngũ kỹ thuật của chúng tôi.
+            </p>
+            <p class="text-sm text-tk-muted leading-relaxed">
+              Mỗi cuộc trò chuyện tại gian hàng là một dữ liệu quý giá giúp TITKUL hiểu sâu hơn đặc thù riêng giữa trường mầm non, trường tiểu học và khối trung học, từ đó tinh chỉnh trải nghiệm phù hợp hơn cho từng cấp học.
+            </p>
+          </div>
+          <div class="lg:col-span-6 order-1 lg:order-2 group cursor-zoom-in" data-lightbox="../../assets/images/titkul/dangky-side.webp" data-caption="Khách tham quan trải nghiệm trực tiếp tại gian hàng triển lãm Công ty Cổ phần TITKUL">
+            <div class="rounded-3xl overflow-hidden border border-tk-line bg-white p-2.5 shadow-[0_18px_48px_rgba(7,27,67,0.08)]">
+              <img src="../../assets/images/titkul/dangky-side.webp" alt="Gian hàng triển lãm Công ty Cổ phần TITKUL" class="w-full h-[340px] object-cover rounded-2xl group-hover:scale-105 transition-transform duration-700">
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <!-- 4-Step Offline Collaboration Process -->
+      <div class="bg-tk-mist border-y border-tk-line py-20">
+        <div class="max-w-7xl mx-auto px-6">
+          <div class="tk-reveal text-center max-w-2xl mx-auto mb-14">
+            <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-red mb-2">Quy Trình Đồng Hành Thực Tế</p>
+            <h2 class="tk-sec-title text-3xl sm:text-4xl font-extrabold text-tk-navy">Cách TITKUL hợp tác cùng một nhà trường</h2>
+          </div>
+          <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-6">
+            <div class="tk-reveal bg-white rounded-2xl p-7 border border-tk-line relative">
+              <div class="w-11 h-11 rounded-full bg-tk-blue-soft text-tk-blue font-extrabold grid place-items-center mb-5">01</div>
+              <h3 class="text-lg font-extrabold text-tk-navy mb-2">Gặp gỡ &amp; khảo sát</h3>
+              <p class="text-sm text-tk-muted leading-relaxed">Đến trực tiếp đơn vị để lắng nghe hiện trạng, mô hình hoạt động và nhu cầu ưu tiên.</p>
+            </div>
+            <div class="tk-reveal bg-white rounded-2xl p-7 border border-tk-line relative">
+              <div class="w-11 h-11 rounded-full bg-tk-red-soft text-tk-red font-extrabold grid place-items-center mb-5">02</div>
+              <h3 class="text-lg font-extrabold text-tk-navy mb-2">Thống nhất lộ trình</h3>
+              <p class="text-sm text-tk-muted leading-relaxed">Xây dựng kế hoạch triển khai từng giai đoạn phù hợp với lịch năm học.</p>
+            </div>
+            <div class="tk-reveal bg-white rounded-2xl p-7 border border-tk-line relative">
+              <div class="w-11 h-11 rounded-full bg-tk-blue-soft text-tk-blue font-extrabold grid place-items-center mb-5">03</div>
+              <h3 class="text-lg font-extrabold text-tk-navy mb-2">Tập huấn trực tiếp</h3>
+              <p class="text-sm text-tk-muted leading-relaxed">Tổ chức buổi hướng dẫn offline cho Ban Giám Hiệu, giáo viên và bộ phận phụ trách.</p>
+            </div>
+            <div class="tk-reveal bg-white rounded-2xl p-7 border border-tk-line relative">
+              <div class="w-11 h-11 rounded-full bg-tk-red-soft text-tk-red font-extrabold grid place-items-center mb-5">04</div>
+              <h3 class="text-lg font-extrabold text-tk-navy mb-2">Hỗ trợ đồng hành</h3>
+              <p class="text-sm text-tk-muted leading-relaxed">Tiếp nhận phản hồi thực tế từ các buổi làm việc để liên tục hoàn thiện trải nghiệm.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Dynamic Partner Schools Grid (Honest: bound to $doitac / $casestudy — NO fake school names!) -->
+      <div class="max-w-7xl mx-auto px-6 py-24">
+        <div class="tk-reveal text-center max-w-3xl mx-auto mb-12 space-y-3">
+          <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-blue">Mạng Lưới Hợp Tác</p>
+          <h2 class="tk-sec-title text-3xl sm:text-4xl font-extrabold text-tk-navy">Các trường học &amp; đơn vị đã hợp tác</h2>
+          <p class="text-sm text-tk-muted">Khu vực này tự động hiển thị danh sách logo, tên trường, địa phương và năm triển khai thật từ backend (<code>$doitac</code> &amp; <code>$casestudy</code>) để đảm bảo không hiển thị thông tin giả.</p>
+        </div>
+
+        <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-5 data-content">
+          <div class="rounded-2xl border border-dashed border-tk-blue/35 bg-tk-blue-soft/35 p-6 text-center">
+            <div class="w-12 h-12 mx-auto rounded-xl bg-white border border-tk-line grid place-items-center text-tk-blue font-extrabold mb-3">01</div>
+            <h3 class="text-sm font-extrabold text-tk-navy">Slot trường hợp tác #1</h3>
+            <p class="text-xs text-tk-muted mt-1">Bind: <code>$cs['tenvi']</code> · <code>$cs['diachi']</code></p>
+          </div>
+          <div class="rounded-2xl border border-dashed border-tk-blue/35 bg-tk-blue-soft/35 p-6 text-center">
+            <div class="w-12 h-12 mx-auto rounded-xl bg-white border border-tk-line grid place-items-center text-tk-blue font-extrabold mb-3">02</div>
+            <h3 class="text-sm font-extrabold text-tk-navy">Slot trường hợp tác #2</h3>
+            <p class="text-xs text-tk-muted mt-1">Bind: <code>$cs['tenvi']</code> · <code>$cs['nghenghiep']</code></p>
+          </div>
+          <div class="rounded-2xl border border-dashed border-tk-red/35 bg-tk-red-soft/35 p-6 text-center">
+            <div class="w-12 h-12 mx-auto rounded-xl bg-white border border-tk-line grid place-items-center text-tk-red font-extrabold mb-3">03</div>
+            <h3 class="text-sm font-extrabold text-tk-navy">Slot trường hợp tác #3</h3>
+            <p class="text-xs text-tk-muted mt-1">Bind: <code>$doitac[]['photo']</code></p>
+          </div>
+          <div class="rounded-2xl border border-dashed border-tk-red/35 bg-tk-red-soft/35 p-6 text-center">
+            <div class="w-12 h-12 mx-auto rounded-xl bg-white border border-tk-line grid place-items-center text-tk-red font-extrabold mb-3">04</div>
+            <h3 class="text-sm font-extrabold text-tk-navy">Slot trường hợp tác #4</h3>
+            <p class="text-xs text-tk-muted mt-1">Bind: <code>$doitac[]['ten'.$lang]</code></p>
+          </div>
+        </div>
+        <div class="tk-empty data-empty hidden p-12 text-center rounded-2xl border border-dashed border-slate-300 bg-tk-mist">
+          <h3 class="text-xl font-bold text-tk-navy">Chưa có dữ liệu trường hợp tác</h3>
+          <p class="text-sm text-tk-muted mt-1">Nội dung sẽ tự cập nhật khi admin thêm bản ghi vào <code>$casestudy</code> hoặc <code>$doitac</code>.</p>
+        </div>
+      </div>
+
+      <!-- Interactive Real Offline Photo Gallery -->
+      <div id="cs-gallery" class="bg-tk-mist border-t border-tk-line py-24">
+        <div class="max-w-7xl mx-auto px-6">
+          <div class="tk-reveal flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-12">
+            <div>
+              <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-red mb-2">Thư Viện Hình Ảnh Thực Tế</p>
+              <h2 class="tk-sec-title text-3xl sm:text-4xl font-extrabold text-tk-navy">Khoảnh khắc Offline cùng nhà trường</h2>
+            </div>
+            <span class="text-xs font-semibold text-tk-muted">Bấm vào từng ảnh để xem phóng to</span>
+          </div>
+
+          <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+            <figure data-lightbox="../../assets/images/titkul/practical/digital-transformation-event.png" data-caption="Ngày hội Chuyển đổi số Phường An Hội Tây (10/10/2026)" class="group cursor-zoom-in rounded-2xl overflow-hidden bg-white border border-tk-line p-2 shadow-sm hover:shadow-xl transition">
+              <img src="../../assets/images/titkul/practical/digital-transformation-event.png" alt="Sự kiện chuyển đổi số" class="w-full h-56 object-cover rounded-xl group-hover:scale-105 transition-transform duration-700">
+              <figcaption class="px-2 py-3 text-xs font-bold text-tk-navy">Ngày hội Chuyển đổi số · 10/10/2026</figcaption>
+            </figure>
+            <figure data-lightbox="../../assets/images/titkul/practical/school-solution-demo.png" data-caption="Trình diễn trực tiếp tại ngày hội STEM & Sáng tạo trong trường học" class="group cursor-zoom-in rounded-2xl overflow-hidden bg-white border border-tk-line p-2 shadow-sm hover:shadow-xl transition">
+              <img src="../../assets/images/titkul/practical/school-solution-demo.png" alt="Demo tại sân trường" class="w-full h-56 object-cover rounded-xl group-hover:scale-105 transition-transform duration-700">
+              <figcaption class="px-2 py-3 text-xs font-bold text-tk-navy">Trải nghiệm thực tế tại sân trường</figcaption>
+            </figure>
+            <figure data-lightbox="../../assets/images/titkul/practical/school-training.png" data-caption="Buổi tập huấn trực tiếp cùng tập thể giáo viên tại trường học" class="group cursor-zoom-in rounded-2xl overflow-hidden bg-white border border-tk-line p-2 shadow-sm hover:shadow-xl transition">
+              <img src="../../assets/images/titkul/practical/school-training.png" alt="Tập huấn giáo viên" class="w-full h-56 object-cover rounded-xl group-hover:scale-105 transition-transform duration-700">
+              <figcaption class="px-2 py-3 text-xs font-bold text-tk-navy">Tập huấn trực tiếp cùng giáo viên</figcaption>
+            </figure>
+            <figure data-lightbox="../../assets/images/titkul/practical/titkul-solutions-booth.png" data-caption="Gian hàng TITKUL tại chương trình cộng đồng TP.HCM" class="group cursor-zoom-in rounded-2xl overflow-hidden bg-white border border-tk-line p-2 shadow-sm hover:shadow-xl transition">
+              <img src="../../assets/images/titkul/practical/titkul-solutions-booth.png" alt="Gian hàng ngoài trời" class="w-full h-56 object-cover rounded-xl group-hover:scale-105 transition-transform duration-700">
+              <figcaption class="px-2 py-3 text-xs font-bold text-tk-navy">Gian hàng lưu động tại TP.HCM</figcaption>
+            </figure>
+            <figure data-lightbox="../../assets/images/titkul/practical/titkul-display-team.png" data-caption="Chụp ảnh lưu niệm cùng đại biểu và đối tác tại sự kiện" class="group cursor-zoom-in rounded-2xl overflow-hidden bg-white border border-tk-line p-2 shadow-sm hover:shadow-xl transition">
+              <img src="../../assets/images/titkul/practical/titkul-display-team.png" alt="Đội ngũ và đại biểu" class="w-full h-56 object-cover rounded-xl group-hover:scale-105 transition-transform duration-700">
+              <figcaption class="px-2 py-3 text-xs font-bold text-tk-navy">Gặp gỡ đại biểu &amp; đối tác</figcaption>
+            </figure>
+            <figure data-lightbox="../../assets/images/titkul/dangky-side.webp" data-caption="Gian hàng triển lãm Công ty Cổ phần TITKUL" class="group cursor-zoom-in rounded-2xl overflow-hidden bg-white border border-tk-line p-2 shadow-sm hover:shadow-xl transition">
+              <img src="../../assets/images/titkul/dangky-side.webp" alt="Gian hàng triển lãm" class="w-full h-56 object-cover rounded-xl group-hover:scale-105 transition-transform duration-700">
+              <figcaption class="px-2 py-3 text-xs font-bold text-tk-navy">Triển lãm &amp; trải nghiệm trực tiếp</figcaption>
+            </figure>
+          </div>
+        </div>
+      </div>
+
+      <!-- Case Study Bottom CTA -->
+      <div class="bg-white border-t border-tk-line py-16">
+        <div class="max-w-5xl mx-auto px-6 text-center space-y-5">
+          <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-blue">Hợp Tác Thực Tế</p>
+          <h2 class="text-3xl sm:text-4xl font-extrabold text-tk-navy">Mời đội ngũ TITKUL đến khảo sát trực tiếp tại trường bạn</h2>
+          <p class="text-tk-muted max-w-2xl mx-auto">Chúng tôi sẵn sàng sắp xếp lịch gặp gỡ, trao đổi trực tiếp và tổ chức buổi demo thực tế cùng Ban Giám Hiệu.</p>
+          <a href="#contact" data-view-link="contact" class="inline-flex items-center gap-2 px-8 py-4 rounded-full bg-tk-blue hover:bg-tk-blue-dark text-white font-bold text-sm shadow-lg transition">Đặt lịch làm việc trực tiếp ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================
+         VIEW 3: GIỚI THIỆU — DÀI, CHUYÊN SÂU, WHITE-FIRST >75%
+         ================================================================= -->
+    <section data-view="static" class="tk-view bg-white">
+      <!-- Editorial White Hero -->
+      <div class="relative overflow-hidden bg-white tk-grid-light border-b border-tk-line py-20 lg:py-24">
+        <div class="absolute -left-24 bottom-0 w-80 h-80 rounded-full bg-tk-blue/6 blur-[90px] tk-orb-drift pointer-events-none"></div>
+        <div class="relative z-10 max-w-7xl mx-auto px-6 grid lg:grid-cols-12 gap-12 items-center">
+          <div class="lg:col-span-6 space-y-5">
+            <span class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-tk-blue-soft text-tk-blue text-[11px] font-bold uppercase tracking-[0.16em]">Công Ty Cổ Phần TITKUL</span>
+            <h1 class="tk-hero-title text-4xl sm:text-5xl lg:text-[54px] font-extrabold text-tk-navy leading-[1.08] tracking-tight">
+              Công nghệ giáo dục bắt đầu từ <span class="tk-text-shimmer">sự thấu hiểu</span>
+            </h1>
+            <p class="text-base sm:text-lg text-tk-muted leading-relaxed">
+              Được thành lập năm <strong>2020 tại TP. Hồ Chí Minh</strong>, Công ty Cổ phần TITKUL tập trung nghiên cứu và phát triển phần mềm, AI và AIoT phục vụ chuyển đổi số cho môi trường giáo dục và doanh nghiệp.
+            </p>
+            <div class="flex flex-wrap gap-3 pt-2">
+              <a href="#about-timeline" class="px-6 py-3 rounded-full bg-tk-blue text-white text-sm font-bold shadow-md hover:bg-tk-blue-dark transition">Hành trình phát triển ↓</a>
+              <a href="#about-legal" class="px-6 py-3 rounded-full border border-tk-line text-tk-navy text-sm font-bold hover:border-tk-red transition">Văn bản pháp lý</a>
+            </div>
+          </div>
+
+          <div class="lg:col-span-6 relative">
+            <div class="tk-beam-card shadow-[0_24px_60px_rgba(7,27,67,0.12)]">
+              <div class="rounded-[18px] overflow-hidden bg-white p-2.5">
+                <img src="../../assets/images/titkul/practical/titkul-solutions-booth.png" alt="Công ty Cổ phần TITKUL" class="w-full h-[340px] object-cover rounded-[12px]">
+              </div>
+            </div>
+            <!-- Rotating SVG Brand Seal -->
+            <div class="hidden sm:block absolute -top-6 -right-6 w-24 h-24 tk-float-delay pointer-events-none">
+              <svg viewBox="0 0 120 120" class="w-full h-full tk-spin-slow">
+                <defs><path id="aboutSeal" d="M60,60 m-44,0 a44,44 0 1,1 88,0 a44,44 0 1,1 -88,0"/></defs>
+                <circle cx="60" cy="60" r="56" fill="#FFFFFF" stroke="#E6ECF4" stroke-width="2"/>
+                <text fill="#071B43" font-size="9.5" font-weight="700" letter-spacing="2.8">
+                  <textPath href="#aboutSeal">EST. 2020 • TITKUL • EDTECH •</textPath>
+                </text>
+              </svg>
+              <div class="absolute inset-0 grid place-items-center text-tk-red font-extrabold text-lg">★</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick Verified Company Facts Bar -->
+      <div class="bg-tk-mist border-b border-tk-line py-10">
+        <div class="max-w-7xl mx-auto px-6 grid sm:grid-cols-2 lg:grid-cols-4 gap-6">
+          <div class="bg-white p-6 rounded-2xl border border-tk-line">
+            <span class="text-[10px] font-bold uppercase tracking-widest text-tk-blue">Năm thành lập</span>
+            <p class="text-2xl font-extrabold text-tk-navy mt-1">2020</p>
+            <p class="text-xs text-tk-muted mt-1">TP. Hồ Chí Minh, Việt Nam</p>
+          </div>
+          <div class="bg-white p-6 rounded-2xl border border-tk-line">
+            <span class="text-[10px] font-bold uppercase tracking-widest text-tk-red">Lĩnh vực cốt lõi</span>
+            <p class="text-lg font-extrabold text-tk-navy mt-1">Phần mềm · AI · AIoT</p>
+            <p class="text-xs text-tk-muted mt-1">Giáo dục &amp; doanh nghiệp</p>
+          </div>
+          <div class="bg-white p-6 rounded-2xl border border-tk-line">
+            <span class="text-[10px] font-bold uppercase tracking-widest text-tk-blue">Trụ sở chính</span>
+            <p class="text-sm font-extrabold text-tk-navy mt-1 leading-snug">572/14B Âu Cơ, P. Bảy Hiền</p>
+            <p class="text-xs text-tk-muted mt-1">TP. Hồ Chí Minh</p>
+          </div>
+          <div class="bg-white p-6 rounded-2xl border border-tk-line">
+            <span class="text-[10px] font-bold uppercase tracking-widest text-tk-red">Liên hệ chính thức</span>
+            <p class="text-sm font-extrabold text-tk-navy mt-1">(028) 7778.7972</p>
+            <p class="text-xs text-tk-muted mt-1">support@titkul.com</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Vision / Mission / Core Values (White-first + Conic Beam) -->
+      <div class="max-w-7xl mx-auto px-6 py-24">
+        <div class="tk-reveal text-center max-w-3xl mx-auto mb-16 space-y-3">
+          <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-red">Điều Định Hướng</p>
+          <h2 class="tk-sec-title text-3xl sm:text-4xl lg:text-5xl font-extrabold text-tk-navy">Tầm nhìn, Sứ mệnh &amp; Giá trị cốt lõi</h2>
+        </div>
+
+        <div class="grid lg:grid-cols-3 gap-7">
+          <article class="tk-reveal rounded-3xl bg-white border border-tk-line p-2.5 shadow-sm hover:shadow-xl transition flex flex-col">
+            <img src="../../assets/images/titkul/practical/digital-transformation-event.png" alt="Tầm nhìn" class="h-48 w-full object-cover rounded-2xl mb-5">
+            <div class="px-4 pb-5 flex-1">
+              <span class="inline-block px-3 py-1 rounded-full bg-tk-blue-soft text-tk-blue text-[10px] font-bold uppercase tracking-widest mb-3">Tầm nhìn</span>
+              <h3 class="text-2xl font-extrabold text-tk-navy mb-3">Phần mềm giá trị thực tiễn cao</h3>
+              <p class="text-sm text-tk-muted leading-relaxed">Cung cấp sản phẩm chuyển đổi số mang tính thực tiễn cao, đồng hành bền vững cùng nhà trường và doanh nghiệp tại Việt Nam.</p>
+            </div>
+          </article>
+
+          <article class="tk-reveal rounded-3xl bg-white border border-tk-line p-2.5 shadow-sm hover:shadow-xl transition flex flex-col">
+            <img src="../../assets/images/titkul/practical/school-training.png" alt="Sứ mệnh" class="h-48 w-full object-cover rounded-2xl mb-5">
+            <div class="px-4 pb-5 flex-1">
+              <span class="inline-block px-3 py-1 rounded-full bg-tk-red-soft text-tk-red text-[10px] font-bold uppercase tracking-widest mb-3">Sứ mệnh</span>
+              <h3 class="text-2xl font-extrabold text-tk-navy mb-3">Phục vụ chuyển đổi số giáo dục</h3>
+              <p class="text-sm text-tk-muted leading-relaxed">Không ngừng đổi mới và sáng tạo để giảm bớt thao tác thủ công, giúp giáo viên và nhà trường tập trung vào giá trị giáo dục cốt lõi.</p>
+            </div>
+          </article>
+
+          <article class="tk-reveal tk-beam-card shadow-lg">
+            <div class="rounded-[18px] bg-white p-2.5 h-full flex flex-col">
+              <img src="../../assets/images/titkul/practical/titkul-display-team.png" alt="Giá trị cốt lõi" class="h-48 w-full object-cover rounded-2xl mb-5">
+              <div class="px-4 pb-5 flex-1">
+                <span class="inline-block px-3 py-1 rounded-full bg-tk-navy text-white text-[10px] font-bold uppercase tracking-widest mb-3">Giá trị cốt lõi</span>
+                <h3 class="text-2xl font-extrabold text-tk-navy mb-3">Năng động · Chuyên nghiệp · Thực tiễn</h3>
+                <div class="flex flex-wrap gap-2 mt-4">
+                  <span class="px-3 py-1 rounded-full bg-tk-mist border border-tk-line text-xs font-bold text-tk-navy">Sáng tạo</span>
+                  <span class="px-3 py-1 rounded-full bg-tk-mist border border-tk-line text-xs font-bold text-tk-navy">Đổi mới</span>
+                  <span class="px-3 py-1 rounded-full bg-tk-mist border border-tk-line text-xs font-bold text-tk-navy">Thực tiễn</span>
+                </div>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+
+      <!-- Journey Timeline -->
+      <div id="about-timeline" class="bg-tk-mist border-y border-tk-line py-24">
+        <div class="max-w-5xl mx-auto px-6">
+          <!-- Editorial Essay Block -->
+          <div class="tk-reveal mb-20 p-8 sm:p-11 rounded-3xl bg-white border border-tk-line grid md:grid-cols-12 gap-8 items-start">
+            <div class="md:col-span-4 space-y-2">
+              <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-red">Triết Lý Phát Triển</p>
+              <h2 class="text-2xl sm:text-3xl font-extrabold text-tk-navy leading-snug">Xây dựng từ thực tế lớp học, không từ lý thuyết xa rời</h2>
+            </div>
+            <div class="md:col-span-8 space-y-4 text-sm sm:text-base text-tk-muted leading-relaxed">
+              <p>Chuyển đổi số trong giáo dục không chỉ là đưa một phần mềm mới vào trường học, mà là làm sao để Ban Giám Hiệu nắm thông tin gọn gàng hơn, giáo viên bớt áp lực tổng hợp cuối ngày, bộ phận bếp dễ quản lý thực đơn và phụ huynh yên tâm theo sát hành trình của con.</p>
+              <p>Xuất phát từ tinh thần đó, TITKUL phát triển hệ sinh thái theo hướng linh hoạt: giao diện tiếng Việt rõ ràng, luồng thao tác sát nghiệp vụ thực tế và luôn sẵn sàng lắng nghe phản hồi trực tiếp từ các buổi tập huấn, hội thảo và chuyến khảo sát tại trường.</p>
+            </div>
+          </div>
+
+          <div class="tk-reveal text-center max-w-2xl mx-auto mb-14">
+            <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-blue mb-2">Hành Trình</p>
+            <h2 class="tk-sec-title text-3xl sm:text-4xl font-extrabold text-tk-navy">Chặng đường phát triển từ 2020</h2>
+          </div>
+
+          <div class="space-y-6 relative before:content-[''] before:hidden sm:before:block before:absolute before:left-[23px] before:top-4 before:bottom-4 before:w-[2px] before:bg-tk-line">
+            <div class="tk-reveal flex flex-col sm:flex-row gap-5 items-start">
+              <div class="w-12 h-12 shrink-0 rounded-full bg-white border-2 border-tk-blue text-tk-blue font-extrabold text-xs grid place-items-center z-10 shadow-sm">2020</div>
+              <div class="flex-1 bg-white p-6 rounded-2xl border border-tk-line space-y-2">
+                <h3 class="text-lg font-extrabold text-tk-navy">Khởi đầu tại TP. Hồ Chí Minh</h3>
+                <p class="text-sm text-tk-muted leading-relaxed">Thành lập Công ty Cổ phần TITKUL với định hướng phát triển phần mềm phục vụ chuyển đổi số cho trường học và doanh nghiệp. Ngay từ những ngày đầu, đội ngũ đặt trọng tâm vào việc tìm hiểu kỹ quy trình quản lý thực tế của từng nhóm người dùng.</p>
+              </div>
+            </div>
+            <div class="tk-reveal flex flex-col sm:flex-row gap-5 items-start">
+              <div class="w-12 h-12 shrink-0 rounded-full bg-white border-2 border-tk-red text-tk-red font-extrabold text-xs grid place-items-center z-10 shadow-sm">→</div>
+              <div class="flex-1 bg-white p-6 rounded-2xl border border-tk-line space-y-2">
+                <h3 class="text-lg font-extrabold text-tk-navy">Mở rộng hệ sinh thái Web, Mobile App &amp; MiniApp</h3>
+                <p class="text-sm text-tk-muted leading-relaxed">Phát triển song song cổng quản trị nhà trường trên máy tính, ứng dụng phụ huynh – giáo viên tách riêng theo đặc thù cấp học (HDSchool, H2School) và tiện ích Zalo MiniApp giúp phụ huynh tiếp cận ngay không cần cài đặt thêm ứng dụng mới.</p>
+              </div>
+            </div>
+            <div class="tk-reveal flex flex-col sm:flex-row gap-5 items-start">
+              <div class="w-12 h-12 shrink-0 rounded-full bg-white border-2 border-tk-navy text-tk-navy font-extrabold text-xs grid place-items-center z-10 shadow-sm">Nay</div>
+              <div class="flex-1 bg-white p-6 rounded-2xl border border-tk-line space-y-2">
+                <h3 class="text-lg font-extrabold text-tk-navy">Đồng hành thực tế &amp; kết nối cộng đồng</h3>
+                <p class="text-sm text-tk-muted leading-relaxed">Liên tục tổ chức tập huấn trực tiếp tại trường, tham gia các ngày hội chuyển đổi số và triển lãm công nghệ, từng bước mở rộng ứng dụng AI và AIoT gắn liền với bài toán thực tiễn của môi trường giáo dục Việt Nam.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4 Pillars of Capability -->
+      <div class="max-w-7xl mx-auto px-6 py-24">
+        <div class="tk-reveal text-center max-w-3xl mx-auto mb-14">
+          <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-blue mb-2">Năng Lực Cốt Lõi</p>
+          <h2 class="tk-sec-title text-3xl sm:text-4xl font-extrabold text-tk-navy">Bốn lĩnh vực TITKUL tập trung đầu tư</h2>
+        </div>
+
+        <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-6">
+          <div class="tk-reveal group p-7 rounded-2xl bg-white border border-tk-line hover:border-tk-blue transition hover:-translate-y-1">
+            <div class="w-12 h-12 rounded-xl bg-tk-blue-soft text-tk-blue grid place-items-center text-xl mb-5 group-hover:rotate-[360deg] transition-transform duration-700">⌘</div>
+            <h3 class="text-lg font-extrabold text-tk-navy mb-2">Phần mềm giáo dục</h3>
+            <p class="text-sm text-tk-muted leading-relaxed">Thiết kế nền tảng quản lý và tương tác phù hợp nhiều cấp học từ mầm non đến THPT.</p>
+          </div>
+          <div class="tk-reveal group p-7 rounded-2xl bg-white border border-tk-line hover:border-tk-red transition hover:-translate-y-1">
+            <div class="w-12 h-12 rounded-xl bg-tk-red-soft text-tk-red grid place-items-center text-xl mb-5 group-hover:rotate-[360deg] transition-transform duration-700">✦</div>
+            <h3 class="text-lg font-extrabold text-tk-navy mb-2">Ứng dụng AI</h3>
+            <p class="text-sm text-tk-muted leading-relaxed">Nghiên cứu công cụ thông minh hỗ trợ điểm danh, theo dõi dinh dưỡng và cảnh báo kịp thời.</p>
+          </div>
+          <div class="tk-reveal group p-7 rounded-2xl bg-white border border-tk-line hover:border-tk-blue transition hover:-translate-y-1">
+            <div class="w-12 h-12 rounded-xl bg-tk-blue-soft text-tk-blue grid place-items-center text-xl mb-5 group-hover:rotate-[360deg] transition-transform duration-700">◎</div>
+            <h3 class="text-lg font-extrabold text-tk-navy mb-2">Thiết bị AIoT</h3>
+            <p class="text-sm text-tk-muted leading-relaxed">Kết nối phần cứng thực tế tại trường học để giảm thao tác nhập liệu thủ công.</p>
+          </div>
+          <div class="tk-reveal group p-7 rounded-2xl bg-white border border-tk-line hover:border-tk-red transition hover:-translate-y-1">
+            <div class="w-12 h-12 rounded-xl bg-tk-red-soft text-tk-red grid place-items-center text-xl mb-5 group-hover:rotate-[360deg] transition-transform duration-700">♡</div>
+            <h3 class="text-lg font-extrabold text-tk-navy mb-2">Đồng hành vận hành</h3>
+            <p class="text-sm text-tk-muted leading-relaxed">Khảo sát tận nơi, tập huấn trực tiếp và hỗ trợ xuyên suốt cùng nhà trường.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Offline Culture Spread -->
+      <div class="bg-tk-mist border-y border-tk-line py-20">
+        <div class="max-w-7xl mx-auto px-6 grid lg:grid-cols-12 gap-8 items-center">
+          <div class="lg:col-span-5 space-y-4">
+            <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-red">Con Người &amp; Văn Hóa</p>
+            <h2 class="text-3xl sm:text-4xl font-extrabold text-tk-navy leading-tight">Làm công nghệ nhưng luôn giữ sự gần gũi</h2>
+            <p class="text-sm text-tk-muted leading-relaxed">Chúng tôi tin rằng phần mềm tốt nhất được xây dựng từ những cuộc trò chuyện trực tiếp tại lớp học, bếp ăn bán trú và phòng họp giáo viên.</p>
+            <a href="#casestudy" data-view-link="casestudy" class="inline-flex items-center gap-2 text-sm font-bold text-tk-blue hover:text-tk-red transition">Xem hình ảnh thực tế →</a>
+          </div>
+          <div class="lg:col-span-7 grid sm:grid-cols-2 gap-4">
+            <img data-lightbox="../../assets/images/titkul/practical/school-solution-demo.png" data-caption="Trình diễn giải pháp trực tiếp cùng thầy cô" src="../../assets/images/titkul/practical/school-solution-demo.png" alt="Demo tại trường" class="cursor-zoom-in h-64 w-full object-cover rounded-2xl border border-tk-line shadow-sm hover:shadow-lg transition">
+            <img data-lightbox="../../assets/images/titkul/dangky-side.webp" data-caption="Gian hàng triển lãm Công ty Cổ phần TITKUL" src="../../assets/images/titkul/dangky-side.webp" alt="Gian hàng TITKUL" class="cursor-zoom-in h-64 w-full object-cover rounded-2xl border border-tk-line shadow-sm hover:shadow-lg transition">
+          </div>
+        </div>
+      </div>
+
+      <!-- Legal & Transparency Section (Bind to van-ban-phap-ly / $static) -->
+      <div id="about-legal" class="max-w-7xl mx-auto px-6 py-20">
+        <div class="rounded-3xl bg-white border border-tk-line p-8 sm:p-12 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-8 shadow-sm">
+          <div class="space-y-2 max-w-2xl">
+            <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-blue">Minh Bạch &amp; Pháp Lý</p>
+            <h2 class="text-2xl sm:text-3xl font-extrabold text-tk-navy">Hồ sơ năng lực &amp; Văn bản pháp lý</h2>
+            <p class="text-sm text-tk-muted leading-relaxed">Toàn bộ nội dung chi tiết và văn bản pháp lý chính thức được nạp tự động từ trang tĩnh backend (<code>$static['noidung'.$lang]</code> tại route <code>/van-ban-phap-ly</code>).</p>
+          </div>
+          <a href="#contact" data-view-link="contact" class="px-7 py-3.5 rounded-full bg-tk-navy hover:bg-tk-blue text-white text-sm font-bold whitespace-nowrap transition">Yêu cầu hồ sơ năng lực ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================
+         VIEW 4: TIN TỨC — GIỮ NGUYÊN BỐ CỤC GỐC (tknews-bento + 3-col grid + paging)
+         Chỉ nâng cấp độ sáng trắng, viền mảnh, nhịp thoáng và hiệu ứng xung quanh!
+         ================================================================= -->
+    <section data-view="news" class="tk-view bg-white">
+      <!-- Clean White Header (Polished tknews-header) -->
+      <div class="relative overflow-hidden bg-white tk-dot-light border-b border-tk-line py-16 lg:py-20">
+        <div class="absolute -right-20 -top-20 w-72 h-72 rounded-full border border-dashed border-tk-blue/18 tk-spin-slow pointer-events-none"></div>
+        <div class="relative z-10 max-w-7xl mx-auto px-6 text-center space-y-4">
+          <span class="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-tk-blue-soft text-tk-blue text-[11px] font-bold uppercase tracking-[0.16em]">
+            <span class="w-1.5 h-1.5 rounded-full bg-tk-red"></span>Tin Tức &amp; Hoạt Động
+          </span>
+          <h1 class="tk-hero-title text-4xl sm:text-5xl font-extrabold tracking-tight text-tk-navy">TIN TỨC</h1>
+          <p class="text-tk-muted text-base sm:text-lg max-w-2xl mx-auto">
+            Cập nhật những thông tin mới nhất về công nghệ giáo dục, chuyển đổi số và các hoạt động nổi bật của TitKul.
+          </p>
+        </div>
+      </div>
+
+      <div class="max-w-7xl mx-auto px-6 py-16 space-y-14">
+        <!-- ORIGINAL HERO BENTO LAYOUT (1 Main Feature + 2 Stacked Right Side Cards) -->
+        <div class="grid lg:grid-cols-12 gap-6 data-content">
+          <!-- Main Feature -->
+          <a href="#news-detail" data-view-link="news-detail" class="lg:col-span-7 group relative rounded-3xl overflow-hidden border border-tk-line bg-white shadow-[0_12px_36px_rgba(7,27,67,0.07)] hover:shadow-[0_22px_50px_rgba(7,27,67,0.12)] transition-all flex flex-col">
+            <div class="relative h-[300px] sm:h-[360px] overflow-hidden">
+              <img src="../../assets/images/titkul/practical/digital-transformation-event.png" alt="Tin nổi bật" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700">
+              <span class="absolute top-4 left-4 px-3.5 py-1 rounded-full bg-tk-red text-white text-[11px] font-bold uppercase tracking-wider shadow">Nổi bật</span>
+            </div>
+            <div class="p-7 space-y-3 flex-1 flex flex-col justify-between bg-white">
+              <div class="space-y-2.5">
+                <h2 class="text-2xl sm:text-3xl font-extrabold text-tk-navy leading-snug group-hover:text-tk-blue transition">TITKUL tham gia Ngày hội Chuyển đổi số Quốc gia tại Phường An Hội Tây</h2>
+                <p class="text-sm text-tk-muted leading-relaxed">Sự kiện là dịp gặp gỡ trực tiếp giữa chính quyền địa phương, các đơn vị công nghệ và cộng đồng nhằm trao đổi kinh nghiệm ứng dụng công nghệ số thiết thực vào đời sống và giáo dục cơ sở.</p>
+              </div>
+              <div class="flex items-center justify-between pt-3 text-xs font-semibold text-tk-muted border-t border-slate-100">
+                <span>📅 10/10/2026</span>
+                <span class="text-tk-blue font-bold group-hover:translate-x-1 transition-transform">Xem chi tiết →</span>
+              </div>
+            </div>
+          </a>
+
+          <!-- 2 Right Stacked Side Cards -->
+          <div class="lg:col-span-5 flex flex-col gap-6">
+            <a href="#news-detail" data-view-link="news-detail" class="group flex-1 rounded-3xl overflow-hidden border border-tk-line bg-white shadow-sm hover:shadow-xl transition flex flex-col">
+              <div class="h-44 overflow-hidden"><img src="../../assets/images/titkul/practical/school-training.png" alt="Tin phụ 1" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700"></div>
+              <div class="p-5 flex-1 flex flex-col justify-between">
+                <div>
+                  <h3 class="text-base font-extrabold text-tk-navy group-hover:text-tk-blue transition leading-snug">Buổi tập huấn trực tiếp cùng tập thể giáo viên tại trường học</h3>
+                  <p class="text-xs text-tk-muted mt-1.5 leading-relaxed">Đội ngũ triển khai trực tiếp hướng dẫn thao tác thực tế và giải đáp thắc mắc ngay tại phòng họp nhà trường.</p>
+                </div>
+                <span class="text-[11px] font-semibold text-tk-muted mt-3">📅 12/12/2026</span>
+              </div>
+            </a>
+
+            <a href="#news-detail" data-view-link="news-detail" class="group flex-1 rounded-3xl overflow-hidden border border-tk-line bg-white shadow-sm hover:shadow-xl transition flex flex-col">
+              <div class="h-44 overflow-hidden"><img src="../../assets/images/titkul/practical/titkul-display-team.png" alt="Tin phụ 2" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700"></div>
+              <div class="p-5 flex-1 flex flex-col justify-between">
+                <div>
+                  <h3 class="text-base font-extrabold text-tk-navy group-hover:text-tk-blue transition leading-snug">TITKUL gặp gỡ đại biểu và đối tác tại gian hàng Chuyển đổi số</h3>
+                  <p class="text-xs text-tk-muted mt-1.5 leading-relaxed">Kết nối cùng các đơn vị công nghệ và đại diện giáo dục để mở rộng hệ sinh thái phối hợp đồng bộ.</p>
+                </div>
+                <span class="text-[11px] font-semibold text-tk-muted mt-3">📅 18/12/2026</span>
+              </div>
+            </a>
+          </div>
+        </div>
+
+        <!-- Subtle Divider -->
+        <div class="flex items-center gap-4">
+          <span class="h-[1px] flex-1 bg-tk-line"></span>
+          <span class="text-[11px] font-bold uppercase tracking-[0.18em] text-tk-muted">Bài Viết Khác</span>
+          <span class="h-[1px] flex-1 bg-tk-line"></span>
+        </div>
+
+        <!-- ORIGINAL 3-COLUMN GRID -->
+        <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-7 data-content">
+          <article class="group rounded-2xl overflow-hidden border border-tk-line bg-white hover:border-tk-blue/40 hover:shadow-lg transition flex flex-col">
+            <div class="h-48 overflow-hidden"><img src="../../assets/images/titkul/practical/school-solution-demo.png" alt="Tin 3" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700"></div>
+            <div class="p-6 flex-1 flex flex-col">
+              <time class="text-[11px] font-semibold text-tk-muted">08/12/2026</time>
+              <h3 class="text-lg font-extrabold text-tk-navy mt-1.5 mb-2 group-hover:text-tk-blue transition leading-snug">Trình diễn trực tiếp trong ngày hội STEM &amp; Sáng tạo tại trường</h3>
+              <p class="text-sm text-tk-muted flex-1 line-clamp-2">Cập nhật hoạt động trải nghiệm trực tiếp cùng giáo viên và học sinh.</p>
+              <a href="#news-detail" data-view-link="news-detail" class="mt-4 text-sm font-bold text-tk-blue hover:text-tk-red transition">Xem chi tiết →</a>
+            </div>
+          </article>
+
+          <article class="group rounded-2xl overflow-hidden border border-tk-line bg-white hover:border-tk-blue/40 hover:shadow-lg transition flex flex-col">
+            <div class="h-48 overflow-hidden"><img src="../../assets/images/titkul/practical/titkul-solutions-booth.png" alt="Tin 4" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700"></div>
+            <div class="p-6 flex-1 flex flex-col">
+              <time class="text-[11px] font-semibold text-tk-muted">01/12/2026</time>
+              <h3 class="text-lg font-extrabold text-tk-navy mt-1.5 mb-2 group-hover:text-tk-blue transition leading-snug">Gian hàng trải nghiệm giải pháp số tại chương trình cộng đồng TP.HCM</h3>
+              <p class="text-sm text-tk-muted flex-1 line-clamp-2">Chia sẻ mô hình kết nối nhà trường và phụ huynh qua nền tảng số.</p>
+              <a href="#news-detail" data-view-link="news-detail" class="mt-4 text-sm font-bold text-tk-blue hover:text-tk-red transition">Xem chi tiết →</a>
+            </div>
+          </article>
+
+          <article class="group rounded-2xl overflow-hidden border border-tk-line bg-white hover:border-tk-blue/40 hover:shadow-lg transition flex flex-col">
+            <div class="h-48 overflow-hidden"><img src="../../assets/images/titkul/dangky-side.webp" alt="Tin 5" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700"></div>
+            <div class="p-6 flex-1 flex flex-col">
+              <time class="text-[11px] font-semibold text-tk-muted">25/11/2026</time>
+              <h3 class="text-lg font-extrabold text-tk-navy mt-1.5 mb-2 group-hover:text-tk-blue transition leading-snug">Gặp gỡ khách tham quan tại không gian triển lãm TITKUL</h3>
+              <p class="text-sm text-tk-muted flex-1 line-clamp-2">Không gian kết nối và trao đổi trực tiếp về chuyển đổi số học đường.</p>
+              <a href="#news-detail" data-view-link="news-detail" class="mt-4 text-sm font-bold text-tk-blue hover:text-tk-red transition">Xem chi tiết →</a>
+            </div>
+          </article>
+        </div>
+
+        <!-- Original Pagination Styling (Clean White) -->
+        <nav aria-label="Phân trang" class="flex justify-center gap-2 pt-4 data-content">
+          <span class="w-10 h-10 rounded-xl bg-tk-blue text-white text-sm font-bold grid place-items-center shadow-sm">1</span>
+          <a href="#news" class="w-10 h-10 rounded-xl border border-tk-line bg-white text-tk-navy text-sm font-semibold grid place-items-center hover:border-tk-blue hover:text-tk-blue transition">2</a>
+          <a href="#news" class="w-10 h-10 rounded-xl border border-tk-line bg-white text-tk-navy text-sm font-semibold grid place-items-center hover:border-tk-blue hover:text-tk-blue transition">3</a>
+          <a href="#news" class="px-4 h-10 rounded-xl border border-tk-line bg-white text-tk-navy text-sm font-semibold inline-flex items-center hover:border-tk-blue hover:text-tk-blue transition">Tiếp →</a>
+        </nav>
+
+        <div class="tk-empty data-empty hidden p-12 text-center rounded-2xl border border-dashed border-slate-300 bg-tk-mist">
+          <h3 class="text-xl font-bold text-tk-navy">Chưa có bài viết</h3>
+          <p class="text-sm text-tk-muted mt-1">Biến <code>$news</code> đang trống.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================
+         VIEW 5: CHI TIẾT BÀI VIẾT
+         ================================================================= -->
+    <section data-view="news-detail" class="tk-view bg-white">
+      <div class="bg-white tk-grid-light border-b border-tk-line py-16">
+        <div class="max-w-4xl mx-auto px-6 space-y-4">
+          <a href="#news" data-view-link="news" class="text-sm font-bold text-tk-blue hover:text-tk-red transition">← Quay lại Tin tức</a>
+          <span class="block text-xs font-bold uppercase tracking-widest text-tk-red">Hoạt động · 10/10/2026</span>
+          <h1 class="tk-hero-title text-3xl sm:text-5xl font-extrabold text-tk-navy leading-tight">TITKUL đồng hành cùng Ngày hội Chuyển đổi số tại địa phương</h1>
+        </div>
+      </div>
+      <div class="max-w-5xl mx-auto px-6 py-14 grid lg:grid-cols-12 gap-10">
+        <article class="lg:col-span-8 space-y-6 text-tk-muted leading-relaxed">
+          <img src="../../assets/images/titkul/practical/digital-transformation-event.png" alt="Sự kiện" class="rounded-2xl border border-tk-line shadow-md w-full">
+          <p class="text-lg sm:text-xl font-semibold text-tk-navy leading-relaxed">Sự kiện là dịp để đơn vị công nghệ, chính quyền địa phương và các trường học trực tiếp gặp gỡ, chia sẻ kinh nghiệm thực tiễn trong hành trình chuyển đổi số tại cơ sở.</p>
+          <h2 class="text-2xl font-extrabold text-tk-navy pt-2">Gắn kết công nghệ với nhu cầu đời sống thực tế</h2>
+          <p>Tại Ngày hội Chuyển đổi số Phường An Hội Tây (TP.HCM), đội ngũ TITKUL đã có cơ hội trao đổi cùng các đại biểu, đơn vị đồng hành và phụ huynh về cách ứng dụng nền tảng số vào công tác quản lý nhà trường một cách dễ tiếp cận, minh bạch và phù hợp với nhịp vận hành hàng ngày.</p>
+          <p>Thay vì chạy theo những khái niệm phức tạp, trọng tâm của các buổi trao đổi xoay quanh những câu chuyện cụ thể: làm sao để giáo viên đỡ vất vả khi tổng hợp sổ sách, làm sao để thông báo của nhà trường đến đúng phụ huynh kịp thời, và làm sao để dữ liệu được lưu trữ rõ ràng.</p>
+          <blockquote class="p-6 rounded-2xl bg-tk-mist border-l-4 border-tk-red text-base italic text-tk-navy">
+            “Sự ghi nhận tại các hoạt động cộng đồng là động lực để TITKUL tiếp tục lắng nghe, cải tiến và giữ vững tinh thần đồng hành sát sao cùng nhà trường.”
+          </blockquote>
+          <h2 class="text-2xl font-extrabold text-tk-navy pt-2">Những điểm nhấn chính từ buổi gặp gỡ</h2>
+          <ul class="space-y-2.5 list-disc pl-5 text-sm sm:text-base">
+            <li>Kết nối trực tiếp giữa đơn vị triển khai, đối tác công nghệ và đại diện cơ sở giáo dục địa phương.</li>
+            <li>Ghi nhận phản hồi thực tế về thói quen sử dụng công nghệ của giáo viên và phụ huynh.</li>
+            <li>Định hướng tiếp tục mở rộng các buổi tập huấn và trải nghiệm thực tế tại trường học.</li>
+          </ul>
+          <p class="text-xs text-slate-500 pt-4 border-t border-tk-line">Ghi chú kỹ thuật: Khi tích hợp PHP, phần nội dung này sẽ được nạp tự động từ biến <code>$row_detail['noidung'.$lang]</code> kèm gallery <code>$hinhanhtt</code> và video liên quan <code>$video_tinhnang</code>.</p>
+        </article>
+        <aside class="lg:col-span-4">
+          <div class="sticky top-28 p-6 rounded-2xl bg-tk-mist border border-tk-line space-y-4">
+            <span class="w-8 h-1 bg-tk-red block"></span>
+            <h3 class="text-xl font-extrabold text-tk-navy">Cần tư vấn thêm?</h3>
+            <p class="text-sm text-tk-muted">Liên hệ trực tiếp đội ngũ TITKUL để trao đổi nhu cầu của đơn vị bạn.</p>
+            <a href="#contact" data-view-link="contact" class="block text-center py-3 rounded-full bg-tk-blue hover:bg-tk-blue-dark text-white font-bold text-sm transition">Liên hệ TITKUL ↗</a>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- =================================================================
+         VIEW 6: DANH SÁCH SẢN PHẨM (White-First)
+         ================================================================= -->
+    <section data-view="products" class="tk-view bg-white">
+      <div class="bg-white tk-dot-light border-b border-tk-line py-16 lg:py-20">
+        <div class="max-w-7xl mx-auto px-6">
+          <p class="text-xs font-bold uppercase tracking-[0.16em] text-tk-blue mb-3">Giải Pháp TITKUL</p>
+          <h1 class="tk-hero-title text-4xl sm:text-5xl font-extrabold text-tk-navy max-w-3xl">Hệ sinh thái <span class="tk-text-shimmer">4 nền tảng số</span></h1>
+          <p class="text-tk-muted mt-3 max-w-3xl leading-relaxed">Hệ sinh thái TITKUL được xây dựng đồng bộ từ cổng quản trị trường học trên trình duyệt desktop đến ứng dụng di động HDSchool, H2School và Zalo MiniApp. Mỗi nền tảng giải quyết đúng nhu cầu của từng nhóm người dùng — từ Ban Giám Hiệu, giáo viên, bộ phận bán trú đến phụ huynh và học sinh — giúp thông tin xuyên suốt và dễ tiếp cận hơn mỗi ngày.</p>
+        </div>
+      </div>
+      <div class="max-w-7xl mx-auto px-6 py-16 grid md:grid-cols-2 gap-7 data-content">
+        <article data-tilt class="tk-tilt tk-beam-card shadow-sm">
+          <div class="rounded-[18px] bg-white p-7 flex flex-col h-full">
+            <div class="h-56 rounded-xl bg-tk-mist border border-slate-100 p-3 flex items-center justify-center mb-5">
+              <img src="../../assets/images/titkul/section-4/website-quan-ly-truong-hoc/website-new-03.jpeg" alt="Website Quản Lý" class="h-full w-auto object-contain rounded-lg shadow-sm">
+            </div>
+            <span class="text-[11px] font-bold uppercase tracking-widest text-tk-blue">01 · Desktop Web</span>
+            <h2 class="text-2xl font-extrabold text-tk-navy mt-1">Website Quản Lý Trường Học</h2>
+            <p class="text-sm text-tk-muted mt-2 mb-5 flex-1 leading-relaxed">Trung tâm điều hành dành cho Ban Giám Hiệu, giáo viên và bộ phận bếp bán trú. Tổng hợp biểu đồ phân bố BMI theo khối lớp, tiến độ hoàn thành sổ bé ngoan, thực đơn hàng ngày, danh sách đơn xin nghỉ phép chờ duyệt và điểm danh giáo viên – học sinh.</p>
+            <button data-product-jump="website" class="self-start px-5 py-2.5 rounded-full bg-tk-blue text-white text-sm font-bold hover:bg-tk-blue-dark transition cursor-pointer">Xem trang giới thiệu →</button>
+          </div>
+        </article>
+
+        <article data-tilt class="tk-tilt rounded-2xl border border-tk-line bg-white p-7 shadow-sm flex flex-col">
+          <div class="h-56 rounded-xl bg-tk-mist border border-slate-100 p-3 flex items-center justify-center gap-4 mb-5">
+            <img src="../../assets/images/titkul/section-4/hd-school/hd-school-01.jpeg" alt="HDSchool · Giao diện 01" class="h-full w-auto rounded-xl shadow">
+            <img src="../../assets/images/titkul/section-4/hd-school/hd-school-04.webp" alt="HDSchool · Giao diện 04" class="h-full w-auto rounded-xl shadow">
+          </div>
+          <span class="text-[11px] font-bold uppercase tracking-widest text-tk-blue">02 · Mobile App</span>
+          <h2 class="text-2xl font-extrabold text-tk-navy mt-1">Ứng dụng HDSchool</h2>
+          <p class="text-sm text-tk-muted mt-2 mb-5 flex-1 leading-relaxed">Cổng kết nối gia đình và nhà trường dành cho học sinh và phụ huynh phổ thông. Hỗ trợ xem điểm danh hàng ngày, nộp &amp; duyệt đơn nghỉ phép, báo bài tuần, bảng điểm đánh giá định kỳ, thực đơn và trung tâm thông báo phân loại rõ ràng.</p>
+          <button data-product-jump="hdschool" class="self-start px-5 py-2.5 rounded-full bg-tk-navy text-white text-sm font-bold hover:bg-tk-blue transition cursor-pointer">Xem trang giới thiệu →</button>
+        </article>
+
+        <article data-tilt class="tk-tilt rounded-2xl border border-tk-line bg-white p-7 shadow-sm flex flex-col">
+          <div class="h-56 rounded-xl bg-tk-mist border border-slate-100 p-3 flex items-center justify-center gap-4 mb-5">
+            <img src="../../docs/antigravity-reference/all-user-images/H2School/01-brand-phone.png" alt="H2School" class="h-full w-auto rounded-xl shadow">
+            <img src="../../docs/antigravity-reference/all-user-images/H2School/03-growth-tracking.png" alt="H2School Growth" class="h-full w-auto rounded-xl shadow">
+          </div>
+          <span class="text-[11px] font-bold uppercase tracking-widest text-tk-red">03 · Mobile App</span>
+          <h2 class="text-2xl font-extrabold text-tk-navy mt-1">Ứng dụng H2School</h2>
+          <p class="text-sm text-tk-muted mt-2 mb-5 flex-1 leading-relaxed">Ứng dụng di động thiết kế gần gũi, thân thiện dành riêng cho khối trường mầm non. Tách biệt rõ luồng phụ huynh theo dõi hành trình tăng trưởng của trẻ và luồng giáo viên duyệt đơn nghỉ phép, điểm danh giáo viên ngay trên điện thoại.</p>
+          <button data-product-jump="h2school" class="self-start px-5 py-2.5 rounded-full bg-tk-red text-white text-sm font-bold hover:bg-tk-navy transition cursor-pointer">Xem trang giới thiệu →</button>
+        </article>
+
+        <article data-tilt class="tk-tilt rounded-2xl border border-tk-line bg-white p-7 shadow-sm flex flex-col">
+          <div class="h-56 rounded-xl bg-tk-mist border border-slate-100 p-3 flex items-center justify-center gap-4 mb-5">
+            <img src="../../assets/images/titkul/section-4/miniapp/miniapp-new-01.webp" alt="MiniApp · Giao diện 01" class="h-full w-auto rounded-xl shadow">
+            <img src="../../assets/images/titkul/section-4/miniapp/miniapp-new-02.png" alt="MiniApp · Giao diện 02" class="h-full w-auto rounded-xl shadow">
+          </div>
+          <span class="text-[11px] font-bold uppercase tracking-widest text-tk-blue">04 · Zalo MiniApp</span>
+          <h2 class="text-2xl font-extrabold text-tk-navy mt-1">TITKUL Zalo MiniApp</h2>
+          <p class="text-sm text-tk-muted mt-2 mb-5 flex-1 leading-relaxed">Trải nghiệm không cần cài đặt thêm ứng dụng mới — phụ huynh quét mã QR và mở trực tiếp ngay bên trong Zalo để theo dõi sổ bé ngoan, thực đơn tuần, biểu đồ tăng trưởng BMI, trạng thái ăn sáng/bán trú và kết nối Zalo OA nhà trường.</p>
+          <button data-product-jump="miniapp" class="self-start px-5 py-2.5 rounded-full bg-tk-blue text-white text-sm font-bold hover:bg-tk-navy transition cursor-pointer">Xem trang giới thiệu →</button>
+        </article>
+      </div>
+    </section>
+
+    <!-- =================================================================
+         VIEW 7: CHI TIẾT SẢN PHẨM — TRANG GIỚI THIỆU HOÀN CHỈNH (Đủ 4 sản phẩm & 18 ảnh)
+         Map trực tiếp tới templates/rebuild/product.php
+         ================================================================= -->
+    <section data-view="product-detail" class="tk-view bg-white">
+      <!-- 1. HERO -->
+      <div class="relative overflow-hidden bg-white tk-grid-light border-b border-tk-line py-14 lg:py-20">
+        <div class="absolute -right-24 -top-24 w-96 h-96 rounded-full border border-dashed border-tk-blue/18 tk-spin-slow pointer-events-none"></div>
+        <div class="relative z-10 max-w-7xl mx-auto px-6">
+          <div class="flex flex-wrap items-center justify-between gap-4 mb-10">
+            <a href="#products" data-view-link="products" class="text-sm font-bold text-tk-blue hover:text-tk-red transition">← Tất cả sản phẩm</a>
+            <div class="flex flex-wrap gap-2" id="detailProductTabs" role="tablist" aria-label="Chọn sản phẩm">
+              <button data-detail-key="website" class="detail-tab px-4 py-1.5 rounded-full text-xs font-bold bg-tk-blue text-white cursor-pointer transition">Website Quản Lý</button>
+              <button data-detail-key="hdschool" class="detail-tab px-4 py-1.5 rounded-full text-xs font-bold bg-tk-mist text-tk-navy border border-tk-line cursor-pointer transition">HDSchool</button>
+              <button data-detail-key="h2school" class="detail-tab px-4 py-1.5 rounded-full text-xs font-bold bg-tk-mist text-tk-navy border border-tk-line cursor-pointer transition">H2School</button>
+              <button data-detail-key="miniapp" class="detail-tab px-4 py-1.5 rounded-full text-xs font-bold bg-tk-mist text-tk-navy border border-tk-line cursor-pointer transition">MiniApp</button>
+            </div>
+          </div>
+
+          <div class="grid lg:grid-cols-12 gap-12 items-center">
+            <div class="lg:col-span-6 space-y-5">
+              <span id="detailBadge" class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-tk-blue-soft text-tk-blue text-[11px] font-bold uppercase tracking-[0.14em]">01 · DESKTOP WEB PLATFORM</span>
+              <h1 id="detailTitle" class="tk-hero-title text-4xl sm:text-5xl lg:text-[52px] font-extrabold text-tk-navy leading-[1.08] tracking-tight">Website Quản Lý Trường Học</h1>
+              <p id="detailDesc" class="text-tk-muted text-base sm:text-lg leading-relaxed"></p>
+              <div id="detailMetaTags" class="flex flex-wrap gap-2 pt-1"></div>
+              <div class="flex flex-wrap items-center gap-3 pt-2">
+                <a href="#contact" data-view-link="contact" class="px-7 py-3.5 rounded-full bg-tk-blue hover:bg-tk-blue-dark text-white font-bold text-sm shadow-[0_10px_26px_rgba(18,103,204,0.22)] transition hover:-translate-y-0.5">Đăng ký tư vấn &amp; demo ↗</a>
+                <a href="#pd-gallery" class="px-6 py-3.5 rounded-full bg-white border border-tk-line hover:border-tk-blue text-tk-navy font-bold text-sm transition">Xem giao diện thực tế ↓</a>
+              </div>
+            </div>
+            <div id="detailHeroMedia" class="lg:col-span-6 flex justify-center"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. SECTION JUMP STRIP (Sticky sub-nav on white) -->
+      <div class="border-b border-tk-line bg-white/95 backdrop-blur-md">
+        <div class="max-w-7xl mx-auto px-6 py-3 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-bold text-tk-muted">
+          <a href="#pd-overview" class="hover:text-tk-blue transition">Tổng quan</a>
+          <a href="#pd-capabilities" class="hover:text-tk-blue transition">Chức năng chính</a>
+          <a href="#pd-gallery" class="hover:text-tk-blue transition">Giao diện thực tế</a>
+          <a href="#pd-highlights" class="hover:text-tk-blue transition">Tính năng nổi bật</a>
+          <a href="#pd-benefits" class="hover:text-tk-blue transition">Giá trị mang lại</a>
+          <a href="#pd-guides" class="hover:text-tk-blue transition">Hướng dẫn</a>
+          <a href="#pd-faq" class="hover:text-tk-blue transition">Hỏi đáp</a>
+        </div>
+      </div>
+
+      <!-- 3. OVERVIEW & TARGET AUDIENCE ($row_detail['noidung'.$lang]) -->
+      <div id="pd-overview" class="max-w-7xl mx-auto px-6 py-20 grid lg:grid-cols-12 gap-12 items-start">
+        <div class="lg:col-span-7 space-y-5">
+          <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-blue flex items-center gap-2"><span class="w-5 h-[2px] bg-tk-red"></span>Giới Thiệu Sản Phẩm</p>
+          <h2 id="detailOverviewTitle" class="tk-sec-title text-3xl sm:text-4xl font-extrabold text-tk-navy leading-tight"></h2>
+          <p id="detailOverviewText" class="text-tk-muted text-base leading-relaxed"></p>
+          <p id="detailOverviewSub" class="text-tk-muted text-sm leading-relaxed"></p>
+        </div>
+        <div class="lg:col-span-5 rounded-3xl bg-tk-mist border border-tk-line p-7 space-y-4">
+          <span class="text-[11px] font-bold uppercase tracking-[0.14em] text-tk-red">Phù hợp dành cho</span>
+          <div id="detailAudience" class="space-y-3"></div>
+        </div>
+      </div>
+
+      <!-- 4. CORE CAPABILITIES ($chucnang_items) -->
+      <div id="pd-capabilities" class="bg-tk-mist border-y border-tk-line py-20">
+        <div class="max-w-7xl mx-auto px-6">
+          <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-12">
+            <div>
+              <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-blue mb-2 flex items-center gap-2"><span class="w-5 h-[2px] bg-tk-blue"></span>Các Chức Năng Chính</p>
+              <h2 class="tk-sec-title text-3xl sm:text-4xl font-extrabold text-tk-navy">Hỗ trợ công việc trong từng bước</h2>
+            </div>
+            <span class="text-xs font-semibold text-tk-muted">Map: <code>$chucnang_items</code></span>
+          </div>
+          <div id="detailCapabilities" class="grid sm:grid-cols-2 lg:grid-cols-4 gap-5"></div>
+        </div>
+      </div>
+
+      <!-- 5. PRODUCT SCREEN GALLERY ($hinhanhsp / tk_site_demo_images) -->
+      <div id="pd-gallery" class="max-w-7xl mx-auto px-6 py-20">
+        <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
+          <div>
+            <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-red mb-2 flex items-center gap-2"><span class="w-5 h-[2px] bg-tk-red"></span>Giao Diện Thực Tế</p>
+            <h2 class="tk-sec-title text-3xl sm:text-4xl font-extrabold text-tk-navy">Một trải nghiệm rõ ràng, liền mạch</h2>
+          </div>
+          <span class="text-xs font-semibold text-tk-muted">Bấm vào từng ảnh để phóng to</span>
+        </div>
+        <div id="detailGallery" class="grid sm:grid-cols-2 lg:grid-cols-3 gap-6"></div>
+      </div>
+
+      <!-- 6. HIGHLIGHTS ($tinhnangsp_items) -->
+      <div id="pd-highlights" class="bg-white border-t border-tk-line py-20">
+        <div class="max-w-7xl mx-auto px-6">
+          <div class="max-w-2xl mb-12">
+            <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-blue mb-2 flex items-center gap-2"><span class="w-5 h-[2px] bg-tk-blue"></span>Tính Năng Nổi Bật</p>
+            <h2 id="detailHighlightHeading" class="tk-sec-title text-3xl sm:text-4xl font-extrabold text-tk-navy"></h2>
+          </div>
+          <div id="detailHighlights" class="grid md:grid-cols-2 gap-x-12 border-t border-tk-line"></div>
+        </div>
+      </div>
+
+      <!-- 7. BENEFITS ($loiich_items) -->
+      <div id="pd-benefits" class="bg-tk-mist border-y border-tk-line py-20">
+        <div class="max-w-7xl mx-auto px-6 grid lg:grid-cols-12 gap-12 items-center">
+          <div class="lg:col-span-6 space-y-6">
+            <div>
+              <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-red mb-2 flex items-center gap-2"><span class="w-5 h-[2px] bg-tk-red"></span>Giá Trị Mang Lại</p>
+              <h2 class="tk-sec-title text-3xl sm:text-4xl font-extrabold text-tk-navy leading-tight">Hỗ trợ nhà trường tập trung vào điều cốt lõi</h2>
+            </div>
+            <div id="detailBenefits" class="grid sm:grid-cols-2 gap-4"></div>
+          </div>
+          <div id="detailBenefitMedia" class="lg:col-span-6 flex justify-center"></div>
+        </div>
+      </div>
+
+      <!-- 8. WORKFLOW / HOW IT WORKS -->
+      <div class="max-w-7xl mx-auto px-6 py-20">
+        <div class="text-center max-w-2xl mx-auto mb-12">
+          <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-blue mb-2">Luồng Vận Hành</p>
+          <h2 class="tk-sec-title text-3xl sm:text-4xl font-extrabold text-tk-navy">Bắt đầu triển khai dễ dàng</h2>
+        </div>
+        <div id="detailWorkflow" class="grid sm:grid-cols-2 lg:grid-cols-4 gap-5"></div>
+      </div>
+
+      <!-- 9. GUIDES ($hdsd_article) & VIDEO ($video_sp) -->
+      <div id="pd-guides" class="bg-tk-mist border-y border-tk-line py-20">
+        <div class="max-w-7xl mx-auto px-6 grid lg:grid-cols-12 gap-12">
+          <div class="lg:col-span-6 space-y-6">
+            <div>
+              <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-blue mb-2">Bắt Đầu Sử Dụng</p>
+              <h2 class="text-2xl sm:text-3xl font-extrabold text-tk-navy">Tài liệu hướng dẫn</h2>
+            </div>
+            <div id="detailGuides" class="space-y-3"></div>
+          </div>
+          <div class="lg:col-span-6 space-y-6">
+            <div>
+              <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-red mb-2">Video Trải Nghiệm</p>
+              <h2 class="text-2xl sm:text-3xl font-extrabold text-tk-navy">Xem thao tác trực quan</h2>
+            </div>
+            <div id="detailVideos" class="grid sm:grid-cols-2 gap-4"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 10. FAQ ACCORDION -->
+      <div id="pd-faq" class="max-w-4xl mx-auto px-6 py-20">
+        <div class="text-center mb-10 space-y-2">
+          <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-blue">Hỏi Đáp Thường Gặp</p>
+          <h2 class="tk-sec-title text-3xl font-extrabold text-tk-navy">Giải đáp nhanh trước khi triển khai</h2>
+        </div>
+        <div id="detailFaqs" class="space-y-3"></div>
+      </div>
+
+      <!-- 11. RELATED PRODUCTS ($product) -->
+      <div class="bg-tk-mist border-t border-tk-line py-20">
+        <div class="max-w-7xl mx-auto px-6">
+          <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
+            <div>
+              <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-blue mb-2">Hệ Sinh Thái Liên Kết</p>
+              <h2 class="text-2xl sm:text-3xl font-extrabold text-tk-navy">Kết hợp mượt mà với sản phẩm khác</h2>
+            </div>
+            <a href="#products" data-view-link="products" class="text-sm font-bold text-tk-blue hover:text-tk-red transition">Tất cả sản phẩm →</a>
+          </div>
+          <div id="detailRelated" class="grid md:grid-cols-3 gap-6"></div>
+        </div>
+      </div>
+
+      <!-- 12. PRODUCT-SPECIFIC CTA -->
+      <div class="bg-white border-t border-tk-line py-16">
+        <div class="max-w-5xl mx-auto px-6 text-center space-y-5">
+          <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-red">Tư Vấn &amp; Demo Trực Tiếp</p>
+          <h2 id="detailCtaTitle" class="text-3xl sm:text-4xl font-extrabold text-tk-navy">Trải nghiệm giải pháp ngay cùng đội ngũ TITKUL</h2>
+          <p class="text-tk-muted max-w-2xl mx-auto">Để lại thông tin để TITKUL chuẩn bị buổi giới thiệu trực tiếp phù hợp với quy mô và nhu cầu của nhà trường.</p>
+          <div class="flex flex-wrap justify-center gap-3">
+            <a href="#contact" data-view-link="contact" class="px-8 py-3.5 rounded-full bg-tk-blue hover:bg-tk-blue-dark text-white font-bold text-sm shadow-lg transition">Đăng ký demo sản phẩm ↗</a>
+            <a href="#casestudy" data-view-link="casestudy" class="px-7 py-3.5 rounded-full border border-tk-line hover:border-tk-red text-tk-navy font-bold text-sm transition">Xem hoạt động offline</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================
+         VIEW 8: THƯ VIỆN VIDEO (White-First)
+         ================================================================= -->
+    <section data-view="video" class="tk-view bg-white">
+      <div class="bg-white tk-dot-light border-b border-tk-line py-16">
+        <div class="max-w-7xl mx-auto px-6">
+          <p class="text-xs font-bold uppercase tracking-[0.16em] text-tk-red mb-2">Thư Viện Video</p>
+          <h1 class="tk-hero-title text-4xl sm:text-5xl font-extrabold text-tk-navy">Hoạt động &amp; giải pháp qua video</h1>
+        </div>
+      </div>
+      <div class="max-w-7xl mx-auto px-6 py-16 grid sm:grid-cols-2 lg:grid-cols-3 gap-7 data-content">
+        <button type="button" data-video-title="Ngày hội Chuyển đổi số & hoạt động TITKUL" data-video-img="../../assets/images/titkul/practical/digital-transformation-event.png" class="tk-video-trigger text-left rounded-2xl overflow-hidden border border-tk-line bg-white shadow-sm hover:shadow-xl transition cursor-pointer group">
+          <div class="relative aspect-video overflow-hidden"><img src="../../assets/images/titkul/practical/digital-transformation-event.png" alt="Video 1" class="w-full h-full object-cover group-hover:scale-105 transition duration-500"><span class="absolute inset-0 grid place-items-center bg-black/15"><span class="w-12 h-12 rounded-full bg-tk-red text-white grid place-items-center shadow-lg">▶</span></span></div>
+          <div class="p-5"><span class="text-[10px] font-bold text-tk-blue uppercase">Video / 01</span><h3 class="text-base font-extrabold text-tk-navy mt-1">Hoạt động tại Ngày hội Chuyển đổi số</h3></div>
+        </button>
+        <button type="button" data-video-title="Buổi tập huấn trực tiếp cùng giáo viên" data-video-img="../../assets/images/titkul/practical/school-training.png" class="tk-video-trigger text-left rounded-2xl overflow-hidden border border-tk-line bg-white shadow-sm hover:shadow-xl transition cursor-pointer group">
+          <div class="relative aspect-video overflow-hidden"><img src="../../assets/images/titkul/practical/school-training.png" alt="Video 2" class="w-full h-full object-cover group-hover:scale-105 transition duration-500"><span class="absolute inset-0 grid place-items-center bg-black/15"><span class="w-12 h-12 rounded-full bg-tk-red text-white grid place-items-center shadow-lg">▶</span></span></div>
+          <div class="p-5"><span class="text-[10px] font-bold text-tk-blue uppercase">Video / 02</span><h3 class="text-base font-extrabold text-tk-navy mt-1">Tập huấn trực tiếp tại trường học</h3></div>
+        </button>
+        <button type="button" data-video-title="Tổng quan Website Quản Lý Trường Học" data-video-img="../../assets/images/titkul/section-4/website-quan-ly-truong-hoc/website-new-02.webp" class="tk-video-trigger text-left rounded-2xl overflow-hidden border border-tk-line bg-white shadow-sm hover:shadow-xl transition cursor-pointer group">
+          <div class="relative aspect-video overflow-hidden"><img src="../../assets/images/titkul/section-4/website-quan-ly-truong-hoc/website-new-02.webp" alt="Video 3" class="w-full h-full object-cover group-hover:scale-105 transition duration-500"><span class="absolute inset-0 grid place-items-center bg-black/15"><span class="w-12 h-12 rounded-full bg-tk-red text-white grid place-items-center shadow-lg">▶</span></span></div>
+          <div class="p-5"><span class="text-[10px] font-bold text-tk-blue uppercase">Video / 03</span><h3 class="text-base font-extrabold text-tk-navy mt-1">Tổng quan Website Quản Lý Trường Học</h3></div>
+        </button>
+      </div>
+    </section>
+
+    <!-- =================================================================
+         VIEW 9: LIÊN HỆ (White-First + Exact backend POST field names!)
+         ================================================================= -->
+    <section data-view="contact" class="tk-view bg-white">
+      <div class="bg-white tk-grid-light border-b border-tk-line py-16">
+        <div class="max-w-7xl mx-auto px-6">
+          <p class="text-xs font-bold uppercase tracking-[0.16em] text-tk-blue mb-2">Liên Hệ TITKUL</p>
+          <h1 class="tk-hero-title text-4xl sm:text-5xl font-extrabold text-tk-navy">Mọi kết nối tốt bắt đầu từ <span class="tk-text-shimmer">một cuộc trò chuyện.</span></h1>
+        </div>
+      </div>
+      <div class="max-w-7xl mx-auto px-6 py-16 grid lg:grid-cols-12 gap-10 items-start">
+        <aside class="lg:col-span-5 p-8 rounded-3xl bg-tk-mist border border-tk-line space-y-5">
+          <h2 class="text-2xl font-extrabold text-tk-navy">Công ty Cổ phần TITKUL</h2>
+          <p class="text-sm text-tk-muted leading-relaxed">Đội ngũ tư vấn và triển khai của TITKUL luôn sẵn sàng lắng nghe nhu cầu riêng của từng trường học, tổ chức và doanh nghiệp để đề xuất hướng tiếp cận phù hợp nhất.</p>
+          <div class="border-t border-tk-line pt-4"><span class="text-[10px] font-bold uppercase tracking-widest text-tk-muted">Địa chỉ</span><p class="text-sm font-semibold text-tk-navy mt-1">572/14B Âu Cơ, Phường Bảy Hiền, TP. Hồ Chí Minh</p></div>
+          <div class="border-t border-tk-line pt-4"><span class="text-[10px] font-bold uppercase tracking-widest text-tk-muted">Điện thoại / Hotline</span><p class="text-sm font-semibold text-tk-navy mt-1">(028) 7778.7972 · 094.242.9989</p></div>
+          <div class="border-t border-tk-line pt-4"><span class="text-[10px] font-bold uppercase tracking-widest text-tk-muted">Email</span><p class="text-sm font-semibold text-tk-blue mt-1">support@titkul.com</p></div>
+          <div class="border-t border-tk-line pt-4 space-y-2">
+            <span class="text-[10px] font-bold uppercase tracking-widest text-tk-red">Khi liên hệ cùng TITKUL</span>
+            <ul class="space-y-1.5 text-xs text-tk-navy font-medium">
+              <li>✓ Trao đổi đúng bài toán thực tế của đơn vị</li>
+              <li>✓ Sắp xếp demo trực tiếp Web / App / MiniApp</li>
+              <li>✓ Tư vấn lộ trình tập huấn &amp; đồng hành phù hợp</li>
+            </ul>
+          </div>
+        </aside>
+
+        <div class="lg:col-span-7 p-8 sm:p-10 rounded-3xl bg-white border border-tk-line shadow-[0_14px_40px_rgba(7,27,67,0.06)]">
+          <form id="contactForm" method="post" action="" class="space-y-4">
+            <div class="grid sm:grid-cols-2 gap-4">
+              <label class="block text-xs font-bold text-tk-navy">Họ và tên <span class="text-tk-red">*</span>
+                <input type="text" name="ten" required placeholder="Nhập họ và tên" class="mt-1.5 w-full px-4 py-3 rounded-xl border border-tk-line bg-tk-mist/60 text-sm font-normal focus:outline-none focus:border-tk-blue focus:ring-4 focus:ring-tk-blue/10 focus:bg-white">
+              </label>
+              <label class="block text-xs font-bold text-tk-navy">Số điện thoại <span class="text-tk-red">*</span>
+                <input type="tel" name="dienthoai" required placeholder="Nhập số điện thoại" class="mt-1.5 w-full px-4 py-3 rounded-xl border border-tk-line bg-tk-mist/60 text-sm font-normal focus:outline-none focus:border-tk-blue focus:ring-4 focus:ring-tk-blue/10 focus:bg-white">
+              </label>
+            </div>
+            <label class="block text-xs font-bold text-tk-navy">Email
+              <input type="email" name="email" placeholder="name@school.edu.vn" class="mt-1.5 w-full px-4 py-3 rounded-xl border border-tk-line bg-tk-mist/60 text-sm font-normal focus:outline-none focus:border-tk-blue focus:ring-4 focus:ring-tk-blue/10 focus:bg-white">
+            </label>
+            <fieldset>
+              <legend class="text-xs font-bold text-tk-navy mb-2">Lĩnh vực hoạt động (<code>linhvuc[]</code>)</legend>
+              <div class="flex flex-wrap gap-2">
+                <label class="cursor-pointer"><input type="checkbox" name="linhvuc[]" value="Trường học" class="peer sr-only"><span class="inline-block px-4 py-2 rounded-full border border-tk-line text-xs font-bold text-tk-muted peer-checked:bg-tk-blue peer-checked:text-white peer-checked:border-tk-blue transition">Trường học</span></label>
+                <label class="cursor-pointer"><input type="checkbox" name="linhvuc[]" value="Công ty/Doanh nghiệp" class="peer sr-only"><span class="inline-block px-4 py-2 rounded-full border border-tk-line text-xs font-bold text-tk-muted peer-checked:bg-tk-blue peer-checked:text-white peer-checked:border-tk-blue transition">Doanh nghiệp</span></label>
+                <label class="cursor-pointer"><input type="checkbox" name="linhvuc[]" value="Khu Công nghiệp" class="peer sr-only"><span class="inline-block px-4 py-2 rounded-full border border-tk-line text-xs font-bold text-tk-muted peer-checked:bg-tk-blue peer-checked:text-white peer-checked:border-tk-blue transition">Khu công nghiệp</span></label>
+                <label class="cursor-pointer"><input type="checkbox" name="linhvuc[]" value="Khác" class="peer sr-only"><span class="inline-block px-4 py-2 rounded-full border border-tk-line text-xs font-bold text-tk-muted peer-checked:bg-tk-blue peer-checked:text-white peer-checked:border-tk-blue transition">Khác</span></label>
+              </div>
+            </fieldset>
+            <label class="block text-xs font-bold text-tk-navy">Nội dung
+              <textarea name="noidung" rows="4" placeholder="Chia sẻ ngắn gọn nhu cầu của bạn" class="mt-1.5 w-full px-4 py-3 rounded-xl border border-tk-line bg-tk-mist/60 text-sm font-normal focus:outline-none focus:border-tk-blue focus:ring-4 focus:ring-tk-blue/10 focus:bg-white"></textarea>
+            </label>
+            <input type="hidden" name="diachi" value="">
+            <input type="hidden" name="tieude" value="Liên hệ từ website">
+            <input type="hidden" name="recaptcha_response_contact" value="">
+            <div id="contactFeedback" class="hidden p-3.5 rounded-xl text-xs font-bold"></div>
+            <button type="submit" name="submit-contact" class="px-8 py-3.5 rounded-full bg-tk-blue hover:bg-tk-blue-dark text-white font-bold text-sm shadow-md transition cursor-pointer">Gửi yêu cầu ↗</button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================
+         CLEAN WHITE FOOTER (Accent Hairlines Only!)
+         ================================================================= -->
+    <footer class="bg-white border-t border-tk-line pt-16">
+      <div class="max-w-7xl mx-auto px-6 pb-12 grid sm:grid-cols-2 lg:grid-cols-4 gap-10">
+        <div class="space-y-4">
+          <img src="../../assets/images/titkul/titkul-company-logo.png" alt="TITKUL" class="h-9 w-auto">
+          <p class="text-sm text-tk-muted leading-relaxed">Công ty Cổ phần TITKUL — Phần mềm, AI và AIoT phục vụ chuyển đổi số giáo dục.</p>
+          <p class="text-xs text-tk-muted">572/14B Âu Cơ, Phường Bảy Hiền, TP. Hồ Chí Minh</p>
+        </div>
+        <div>
+          <h4 class="text-xs font-extrabold uppercase tracking-[0.16em] text-tk-navy mb-4 flex items-center gap-2"><span class="w-3 h-[2px] bg-tk-blue"></span>Sản phẩm</h4>
+          <ul class="space-y-2.5 text-sm text-tk-muted">
+            <li><button data-product-jump="website" class="hover:text-tk-blue cursor-pointer transition">Website Quản Lý</button></li>
+            <li><button data-product-jump="hdschool" class="hover:text-tk-blue cursor-pointer transition">Ứng dụng HDSchool</button></li>
+            <li><button data-product-jump="h2school" class="hover:text-tk-blue cursor-pointer transition">Ứng dụng H2School</button></li>
+            <li><button data-product-jump="miniapp" class="hover:text-tk-blue cursor-pointer transition">Zalo MiniApp</button></li>
+          </ul>
+        </div>
+        <div>
+          <h4 class="text-xs font-extrabold uppercase tracking-[0.16em] text-tk-navy mb-4 flex items-center gap-2"><span class="w-3 h-[2px] bg-tk-red"></span>Khám phá</h4>
+          <ul class="space-y-2.5 text-sm text-tk-muted">
+            <li><a href="#static" data-view-link="static" class="hover:text-tk-blue transition">Giới thiệu TITKUL</a></li>
+            <li><a href="#casestudy" data-view-link="casestudy" class="hover:text-tk-blue transition">Case Study &amp; Offline</a></li>
+            <li><a href="#news" data-view-link="news" class="hover:text-tk-blue transition">Tin tức</a></li>
+            <li><a href="#video" data-view-link="video" class="hover:text-tk-blue transition">Thư viện Video</a></li>
+          </ul>
+        </div>
+        <div>
+          <h4 class="text-xs font-extrabold uppercase tracking-[0.16em] text-tk-navy mb-4 flex items-center gap-2"><span class="w-3 h-[2px] bg-tk-blue"></span>Kết nối</h4>
+          <ul class="space-y-2.5 text-sm text-tk-muted">
+            <li><a href="tel:02877787972" class="hover:text-tk-navy transition">(028) 7778.7972</a></li>
+            <li><a href="tel:0942429989" class="font-bold text-tk-navy hover:text-tk-red transition">Hotline: 094.242.9989</a></li>
+            <li><a href="mailto:support@titkul.com" class="hover:text-tk-blue transition">support@titkul.com</a></li>
+            <li class="pt-2"><a href="#contact" data-view-link="contact" class="inline-block px-5 py-2 rounded-full bg-tk-red text-white text-xs font-bold hover:bg-tk-red-bright transition">Liên hệ tư vấn ↗</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="border-t border-tk-line py-5 text-center text-xs text-tk-muted bg-tk-mist">
+        © 2026 Công ty Cổ phần TITKUL. All rights reserved.
+      </div>
+    </footer>
+  </div><!-- /#protoStage -->
+
+  <!-- 3D COVERFLOW CAROUSEL MODAL (Light White Card Style) -->
+  <div id="tkFeatOverlay" class="fixed inset-0 z-[200] hidden items-center justify-center bg-tk-navy/55 backdrop-blur-md p-6">
+    <button id="cfClose" type="button" class="absolute top-6 right-6 w-11 h-11 rounded-full bg-white text-tk-navy shadow-lg text-xl hover:bg-tk-red hover:text-white transition cursor-pointer">×</button>
+    <div class="w-full max-w-6xl space-y-6">
+      <div class="text-center text-white space-y-1">
+        <p class="text-[11px] font-bold uppercase tracking-[0.2em] text-sky-200">3D Coverflow Tour</p>
+        <h2 class="text-2xl sm:text-3xl font-extrabold">Xoay &amp; khám phá hình ảnh thực tế</h2>
+      </div>
+      <div class="tk-coverflow-stage relative h-[380px] sm:h-[440px]" id="cfStage"></div>
+      <div class="flex items-center justify-center gap-4">
+        <button id="cfPrev" type="button" class="w-11 h-11 rounded-full bg-white text-tk-navy shadow-lg text-lg hover:bg-tk-blue hover:text-white transition cursor-pointer">←</button>
+        <div id="cfDots" class="flex items-center gap-2"></div>
+        <button id="cfNext" type="button" class="w-11 h-11 rounded-full bg-white text-tk-navy shadow-lg text-lg hover:bg-tk-blue hover:text-white transition cursor-pointer">→</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- OFFLINE PHOTO LIGHTBOX MODAL -->
+  <div id="tkPhotoModal" class="fixed inset-0 z-[210] hidden items-center justify-center bg-tk-navy/75 backdrop-blur-md p-6">
+    <div class="relative max-w-4xl w-full bg-white rounded-3xl p-3 shadow-2xl">
+      <button id="photoClose" type="button" class="absolute -top-4 -right-4 w-10 h-10 rounded-full bg-white text-tk-navy shadow-lg text-xl hover:bg-tk-red hover:text-white transition cursor-pointer">×</button>
+      <img id="photoImg" src="" alt="" class="w-full max-h-[72vh] object-contain rounded-2xl bg-tk-mist">
+      <p id="photoCaption" class="px-3 pt-3 pb-1 text-center text-sm font-bold text-tk-navy"></p>
+    </div>
+  </div>
+
+  <!-- VIDEO LIGHTBOX MODAL -->
+  <div id="tkVideoModal" class="fixed inset-0 z-[210] hidden items-center justify-center bg-tk-navy/75 backdrop-blur-md p-6">
+    <div class="relative w-full max-w-3xl rounded-3xl overflow-hidden bg-white shadow-2xl p-2">
+      <button id="vidClose" type="button" class="absolute top-5 right-5 z-10 w-10 h-10 rounded-full bg-white text-tk-navy shadow text-xl hover:bg-tk-red hover:text-white transition cursor-pointer">×</button>
+      <div class="relative aspect-video bg-tk-mist rounded-2xl overflow-hidden flex items-center justify-center">
+        <img id="vidImg" src="" alt="" class="w-full h-full object-cover opacity-85">
+        <div class="absolute inset-0 grid place-items-center">
+          <div class="px-6 py-3 rounded-full bg-tk-red text-white font-bold text-sm shadow-xl">▶ Video Demo Preview</div>
+        </div>
+      </div>
+      <div class="p-4">
+        <h3 id="vidTitle" class="text-lg font-extrabold text-tk-navy"></h3>
+        <p class="text-xs text-tk-muted mt-1">Trong bản PHP thật, Fancybox sẽ phát trực tiếp video YouTube từ backend.</p>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

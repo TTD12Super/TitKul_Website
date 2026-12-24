@@ -1,0 +1,297 @@
+@import "tailwindcss" source(none);
+
+@source "./index.html";
+@source "./app.js";
+@source "../../templates/rebuild";
+
+@font-face {
+  font-family: "SFPro";
+  src: url("../../assets/fonts/SFProDisplay-Regular.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "SFPro";
+  src: url("../../assets/fonts/SFProDisplay-Medium.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 500 600;
+  font-display: swap;
+}
+@font-face {
+  font-family: "SFPro";
+  src: url("../../assets/fonts/SFProDisplay-Bold.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 700 900;
+  font-display: swap;
+}
+
+@theme {
+  --color-tk-navy: #071B43;
+  --color-tk-navy-deep: #04112B;
+  --color-tk-navy-mid: #0C2A63;
+  --color-tk-blue: #1267CC;
+  --color-tk-blue-dark: #0D4FA0;
+  --color-tk-blue-bright: #3B8DF0;
+  --color-tk-blue-soft: #EEF5FE;
+  --color-tk-red: #ED3447;
+  --color-tk-red-bright: #FF5B6D;
+  --color-tk-red-soft: #FFF1F3;
+  --color-tk-mist: #F7F9FC;
+  --color-tk-ink: #101A2E;
+  --color-tk-muted: #5A6880;
+  --color-tk-line: #E6ECF4;
+  --font-sans: "SFPro", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+/* Smooth rotating conic-gradient borders */
+@property --tk-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    font-family: var(--font-sans);
+    color: var(--color-tk-ink);
+    background-color: #FFFFFF;
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    overflow-x: hidden;
+    background-color: #FFFFFF;
+  }
+  ::selection {
+    background: #D6E7FF;
+    color: #071B43;
+  }
+}
+
+/* ============================================================
+   KINETIC KEYFRAMES (Rotating, Orbit, Float, Marquee, Shimmer)
+   ============================================================ */
+@keyframes tk-spin-slow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes tk-spin-reverse {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+@keyframes tk-border-spin {
+  to { --tk-angle: 360deg; }
+}
+@keyframes tk-float {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-10px); }
+}
+@keyframes tk-float-tilt {
+  0%, 100% { transform: translateY(0px) rotate(-2deg); }
+  50% { transform: translateY(-8px) rotate(1.5deg); }
+}
+@keyframes tk-marquee {
+  0% { transform: translateX(0%); }
+  100% { transform: translateX(-50%); }
+}
+@keyframes tk-marquee-reverse {
+  0% { transform: translateX(-50%); }
+  100% { transform: translateX(0%); }
+}
+@keyframes tk-pulse-ring {
+  0% { transform: scale(0.95); opacity: 0.7; }
+  70% { transform: scale(1.6); opacity: 0; }
+  100% { transform: scale(1.6); opacity: 0; }
+}
+@keyframes tk-shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+@keyframes tk-orb-drift {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  50% { transform: translate(22px, -18px) scale(1.06); }
+}
+
+.tk-spin-slow { animation: tk-spin-slow 30s linear infinite; }
+.tk-spin-medium { animation: tk-spin-slow 16s linear infinite; }
+.tk-spin-fast { animation: tk-spin-slow 10s linear infinite; }
+.tk-spin-rev { animation: tk-spin-reverse 24s linear infinite; }
+.tk-spin-rev-slow { animation: tk-spin-reverse 38s linear infinite; }
+.tk-float { animation: tk-float 6s ease-in-out infinite; }
+.tk-float-delay { animation: tk-float 6.8s ease-in-out -2.2s infinite; }
+.tk-float-tilt { animation: tk-float-tilt 6.4s ease-in-out infinite; }
+.tk-orb-drift { animation: tk-orb-drift 14s ease-in-out infinite; }
+.tk-pulse-ring { animation: tk-pulse-ring 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+
+.tk-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: tk-marquee 34s linear infinite;
+}
+.tk-marquee-track-rev {
+  display: flex;
+  width: max-content;
+  animation: tk-marquee-reverse 38s linear infinite;
+}
+.tk-marquee-wrap:hover .tk-marquee-track,
+.tk-marquee-wrap:hover .tk-marquee-track-rev {
+  animation-play-state: paused;
+}
+
+/* Crisp White-First Rotating Conic Beam Border */
+.tk-beam-card {
+  position: relative;
+  border-radius: 1.25rem;
+  padding: 1.5px;
+  background: conic-gradient(
+    from var(--tk-angle),
+    rgba(226, 234, 244, 0.9) 0deg,
+    rgba(226, 234, 244, 0.9) 130deg,
+    #1267CC 180deg,
+    #6BB3FF 205deg,
+    #ED3447 235deg,
+    rgba(226, 234, 244, 0.9) 285deg,
+    rgba(226, 234, 244, 0.9) 360deg
+  );
+  animation: tk-border-spin 7.5s linear infinite;
+}
+
+/* Orbiting Satellite Badges stay upright */
+.tk-orbit-ring { position: relative; transform-style: preserve-3d; }
+.tk-orbit-node { animation: tk-spin-reverse 30s linear infinite; }
+.tk-orbit-ring:hover,
+.tk-orbit-ring:hover .tk-orbit-node {
+  animation-play-state: paused;
+}
+
+/* 3D Perspective Tilt + Specular Sheen */
+.tk-tilt {
+  transform-style: preserve-3d;
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.35s ease;
+  will-change: transform;
+}
+.tk-tilt-shine {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+  background: radial-gradient(360px circle at var(--mx, 50%) var(--my, 50%), rgba(18, 103, 204, 0.08), transparent 65%);
+}
+.tk-tilt:hover .tk-tilt-shine { opacity: 1; }
+
+/* Shimmer Accent Text on White Backgrounds */
+.tk-text-shimmer {
+  background: linear-gradient(90deg, #1267CC 0%, #3B8DF0 32%, #ED3447 58%, #1267CC 88%);
+  background-size: 220% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: tk-shimmer 7s linear infinite;
+}
+
+/* Subtle Architectural Light Textures on Pure White */
+.tk-grid-light {
+  background-image:
+    linear-gradient(rgba(7, 27, 67, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(7, 27, 67, 0.035) 1px, transparent 1px);
+  background-size: 56px 56px;
+}
+.tk-dot-light {
+  background-image: radial-gradient(rgba(18, 103, 204, 0.11) 1px, transparent 1px);
+  background-size: 26px 26px;
+}
+
+/* 3D Coverflow Carousel Modal */
+.tk-coverflow-stage {
+  perspective: 1400px;
+  transform-style: preserve-3d;
+}
+.tk-cf-slide {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: min(620px, 86vw);
+  transform-origin: center center;
+  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.55s ease, filter 0.55s ease;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, -50%) translateZ(-420px) scale(0.7);
+}
+.tk-cf-slide.is-active {
+  opacity: 1;
+  pointer-events: auto;
+  z-index: 30;
+  filter: none;
+  transform: translate(-50%, -50%) translateZ(0px) rotateY(0deg) scale(1);
+}
+.tk-cf-slide.is-prev {
+  opacity: 0.72;
+  pointer-events: auto;
+  z-index: 20;
+  filter: saturate(0.85);
+  cursor: pointer;
+  transform: translate(-112%, -50%) translateZ(-180px) rotateY(28deg) scale(0.84);
+}
+.tk-cf-slide.is-next {
+  opacity: 0.72;
+  pointer-events: auto;
+  z-index: 20;
+  filter: saturate(0.85);
+  cursor: pointer;
+  transform: translate(12%, -50%) translateZ(-180px) rotateY(-28deg) scale(0.84);
+}
+
+/* Scroll Reveal */
+.tk-reveal {
+  opacity: 0;
+  transform: translateY(22px);
+  transition: opacity 0.65s cubic-bezier(0.22, 1, 0.36, 1), transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.tk-reveal.is-in {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* Multi-view & Mobile 390px Simulator */
+.tk-view { display: none; }
+.tk-view.is-active { display: block; animation: tk-fade-in 0.38s cubic-bezier(0.22, 1, 0.36, 1); }
+@keyframes tk-fade-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.proto-stage.is-mobile {
+  max-width: 390px !important;
+  margin: 22px auto 48px;
+  border: 11px solid #0B1426;
+  border-radius: 40px;
+  overflow: hidden;
+  box-shadow: 0 32px 90px rgba(7, 27, 67, 0.22);
+}
+.proto-stage.is-mobile [class*="lg:grid-cols-"],
+.proto-stage.is-mobile [class*="md:grid-cols-"],
+.proto-stage.is-mobile [class*="sm:grid-cols-"] {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+.proto-stage.is-mobile [class*="lg:col-span-"],
+.proto-stage.is-mobile [class*="md:col-span-"] {
+  grid-column: span 1 / span 1 !important;
+}
+.proto-stage.is-mobile .tk-desktop-only { display: none !important; }
+.proto-stage.is-mobile .tk-mobile-only { display: flex !important; }
+.proto-stage.is-mobile .tk-hero-title { font-size: 2rem !important; line-height: 1.12 !important; }
+.proto-stage.is-mobile .tk-sec-title { font-size: 1.65rem !important; }
+.proto-stage.is-mobile .tk-pad-sec { padding-top: 3.25rem !important; padding-bottom: 3.25rem !important; }
+.proto-stage.is-mobile .tk-orbit-stage { transform: scale(0.72); margin: -28px auto; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .tk-reveal { opacity: 1; transform: none; }
+}

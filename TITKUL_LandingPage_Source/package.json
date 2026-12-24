@@ -1,0 +1,12 @@
+{
+  "name": "titkul-landing-styles",
+  "private": true,
+  "scripts": {
+    "build:css": "tailwindcss -i ./assets/css/titkul-tailwind.input.css -o ./assets/css/titkul-tailwind.css",
+    "watch:css": "tailwindcss -i ./assets/css/titkul-tailwind.input.css -o ./assets/css/titkul-tailwind.css --watch"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.1.18",
+    "tailwindcss": "^4.1.18"
+  }
+}

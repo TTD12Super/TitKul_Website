@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TITKUL — Visual references for Antigravity</title>
+  <style>
+    :root{color-scheme:light;--navy:#071b43;--blue:#1267cc;--red:#ed3447;--ink:#101a2e;--muted:#627087;--line:#dfe6ef;--surface:#f4f7fb}
+    *{box-sizing:border-box}body{margin:0;background:var(--surface);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+    header{padding:34px max(24px,calc((100vw - 1320px)/2));background:var(--navy);color:#fff}header small{color:#b9c8de;letter-spacing:.12em;text-transform:uppercase}h1{margin:8px 0 5px;font-size:clamp(30px,4vw,46px);letter-spacing:-.04em}header p{margin:0;color:#c9d5e6}
+    main{max-width:1320px;margin:0 auto;padding:28px 24px 60px}.palette{display:flex;flex-wrap:wrap;gap:12px;margin:14px 0 32px}.swatch{display:flex;align-items:center;gap:11px;min-width:190px;padding:10px 14px;border:1px solid var(--line);border-radius:10px;background:#fff}.chip{width:42px;height:42px;border:1px solid #dbe2eb;border-radius:8px}.swatch b{display:block;font-size:13px}.swatch code{color:var(--muted);font-size:12px}
+    section{margin:30px 0}h2{margin:0 0 13px;color:var(--navy);font-size:23px;letter-spacing:-.025em}.hint{margin:-5px 0 15px;color:var(--muted);font-size:13px}.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.card{overflow:hidden;border:1px solid var(--line);border-radius:10px;background:#fff;box-shadow:0 5px 18px #091b3c0a}.media{display:grid;height:340px;place-items:center;padding:10px;background:linear-gradient(135deg,#eaf1f9,#f8fafc)}.media img{width:100%;height:100%;object-fit:contain}.caption{padding:10px 12px}.caption b{display:block;color:var(--navy);font-size:13px}.caption code{display:block;margin-top:3px;color:#718097;font-size:10px;overflow-wrap:anywhere}
+    footer{padding-top:20px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
+    @media(max-width:950px){.grid{grid-template-columns:repeat(3,minmax(0,1fr))}.media{height:300px}}@media(max-width:640px){.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.media{height:240px}.caption{padding:8px}.caption code{font-size:9px}.swatch{min-width:calc(50% - 8px);flex:1}main{padding-inline:14px}header{padding:25px 18px}}
+  </style>
+</head>
+<body>
+  <header><small>TITKUL · UI VISUAL REFERENCE</small><h1>Ảnh sản phẩm &amp; màu giao diện</h1><p>Ảnh sản phẩm đang dùng trong thư mục assets của dự án. Giữ bố cục và màu nhất quán giữa các trang.</p></header>
+  <main>
+    <section>
+      <h2>Màu giao diện</h2>
+      <p class="hint">Mã màu chính được đồng bộ với <code>assets/css/titkul-rebuild.css</code>.</p>
+      <div class="palette">
+        <div class="swatch"><span class="chip" style="background:#071b43"></span><span><b>Navy nền / chữ mạnh</b><code>#071B43</code></span></div>
+        <div class="swatch"><span class="chip" style="background:#1267cc"></span><span><b>Xanh thương hiệu / CTA</b><code>#1267CC</code></span></div>
+        <div class="swatch"><span class="chip" style="background:#ed3447"></span><span><b>Đỏ nhấn</b><code>#ED3447</code></span></div>
+        <div class="swatch"><span class="chip" style="background:#ffffff"></span><span><b>Trắng / nền</b><code>#FFFFFF</code></span></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Website quản lý trường học</h2>
+      <p class="hint">Ảnh giao diện desktop mới, dùng để hiểu density, bảng dữ liệu, trạng thái và cách nhóm công cụ.</p>
+      <div class="grid">
+        <article class="card"><div class="media"><img src="../../assets/images/titkul/section-4/website-quan-ly-truong-hoc/website-new-03.jpeg" alt="Website quản lý · Giao diện 01"></div><div class="caption"><b>Giao diện 01</b><code>website-new-03.jpeg</code></div></article>
+        <article class="card"><div class="media"><img src="../../assets/images/titkul/section-4/website-quan-ly-truong-hoc/website-new-02.webp" alt="Website quản lý · Giao diện 02"></div><div class="caption"><b>Giao diện 02</b><code>website-new-02.webp</code></div></article>
+        <article class="card"><div class="media"><img src="../../assets/images/titkul/section-4/website-quan-ly-truong-hoc/website-new-04.webp" alt="Website quản lý · Giao diện 03"></div><div class="caption"><b>Giao diện 03</b><code>website-new-04.webp</code></div></article>
+        <article class="card"><div class="media"><img src="../../assets/images/titkul/section-4/website-quan-ly-truong-hoc/website-new-05.webp" alt="Website quản lý · Giao diện 04"></div><div class="caption"><b>Giao diện 04</b><code>website-new-05.webp</code></div></article>
+        <article class="card"><div class="media"><img src="../../assets/images/titkul/section-4/website-quan-ly-truong-hoc/website-new-06.jpeg" alt="Website quản lý · Giao diện 05"></div><div class="caption"><b>Giao diện 05</b><code>website-new-06.jpeg</code></div></article>
+      </div>
+    </section>
+
+    <section>
+      <h2>HDSchool</h2><p class="hint">Ảnh app phụ huynh HDSchool mới.</p>
+      <div class="grid">
+        <article class="card"><div class="media"><img src="../../assets/images/titkul/section-4/hd-school/hd-school-01.jpeg" alt="HDSchool · Giao diện 01"></div><div class="caption"><b>HDSchool · Giao diện 01</b><code>hd-school-01.jpeg</code></div></article>
+        <article class="card"><div class="media"><img src="../../assets/images/titkul/section-4/hd-school/hd-school-02.webp" alt="HDSchool · Giao diện 02"></div><div class="caption"><b>HDSchool · Giao diện 02</b><code>hd-school-02.webp</code></div></article>
+        <article class="card"><div class="media"><img src="../../assets/images/titkul/section-4/hd-school/hd-school-03.webp" alt="HDSchool · Giao diện 03"></div><div class="caption"><b>HDSchool · Giao diện 03</b><code>hd-school-03.webp</code></div></article>
+        <article class="card"><div class="media"><img src="../../assets/images/titkul/section-4/hd-school/hd-school-04.webp" alt="HDSchool · Giao diện 04"></div><div class="caption"><b>HDSchool · Giao diện 04</b><code>hd-school-04.webp</code></div></article>
+      </div>
+    </section>
+
+    <section>
+      <h2>H2School</h2><p class="hint">Bộ ảnh app H2School đã được phân biệt riêng với HDSchool.</p>
+      <div class="grid">
+        <article class="card"><div class="media"><img src="all-user-images/H2School/01-brand-phone.png" alt="H2School màn hình 1"></div><div class="caption"><b>H2School · màn hình 01</b><code>01-brand-phone.png</code></div></article>
+        <article class="card"><div class="media"><img src="all-user-images/H2School/02-parent-home.png" alt="H2School màn hình 2"></div><div class="caption"><b>H2School · màn hình 02</b><code>02-parent-home.png</code></div></article>
+        <article class="card"><div class="media"><img src="all-user-images/H2School/03-growth-tracking.png" alt="H2School màn hình 3"></div><div class="caption"><b>H2School · màn hình 03</b><code>03-growth-tracking.png</code></div></article>
+        <article class="card"><div class="media"><img src="all-user-images/H2School/04-leave-approval.png" alt="H2School màn hình 4"></div><div class="caption"><b>H2School · màn hình 04</b><code>04-leave-approval.png</code></div></article>
+        <article class="card"><div class="media"><img src="all-user-images/H2School/05-teacher-attendance.png" alt="H2School màn hình 5"></div><div class="caption"><b>H2School · màn hình 05</b><code>05-teacher-attendance.png</code></div></article>
+      </div>
+    </section>
+
+    <section>
+      <h2>MiniApp</h2><p class="hint">Bộ giao diện MiniApp mới.</p>
+      <div class="grid">
+        <article class="card"><div class="media"><img src="../../assets/images/titkul/section-4/miniapp/miniapp-new-01.webp" alt="MiniApp · Giao diện 01"></div><div class="caption"><b>MiniApp · Giao diện 01</b><code>miniapp-new-01.webp</code></div></article>
+        <article class="card"><div class="media"><img src="../../assets/images/titkul/section-4/miniapp/miniapp-new-02.png" alt="MiniApp · Giao diện 02"></div><div class="caption"><b>MiniApp · Giao diện 02</b><code>miniapp-new-02.png</code></div></article>
+        <article class="card"><div class="media"><img src="../../assets/images/titkul/section-4/miniapp/miniapp-new-03.png" alt="MiniApp · Giao diện 03"></div><div class="caption"><b>MiniApp · Giao diện 03</b><code>miniapp-new-03.png</code></div></article>
+        <article class="card"><div class="media"><img src="../../assets/images/titkul/section-4/miniapp/miniapp-new-04.png" alt="MiniApp · Giao diện 04"></div><div class="caption"><b>MiniApp · Giao diện 04</b><code>miniapp-new-04.png</code></div></article>
+      </div>
+    </section>
+    <footer>Ảnh Website, HDSchool và MiniApp được lấy từ thư mục assets hiện hành. Bộ tham chiếu H2School còn trong docs/antigravity-reference/all-user-images/.</footer>
+  </main>
+</body>
+</html>

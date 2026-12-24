@@ -1,0 +1,39 @@
+<?php
+$tk_contact_name = !empty($setting['ten' . $lang]) ? $setting['ten' . $lang] : 'Công ty Cổ phần TITKUL';
+$tk_contact_address = !empty($optsetting['diachi']) ? $optsetting['diachi'] : '572/14B Âu Cơ, Phường Bảy Hiền, TP. Hồ Chí Minh';
+$tk_contact_phone = !empty($optsetting['dienthoai']) ? $optsetting['dienthoai'] : '(028) 7778.7972';
+$tk_contact_hotline = !empty($optsetting['hotline']) ? $optsetting['hotline'] : '094.242.9989';
+$tk_contact_email = !empty($optsetting['email']) ? $optsetting['email'] : 'support@titkul.com';
+?>
+<main class="bg-white text-tk-ink">
+    <header class="tk-grid-light border-b border-tk-line py-14 sm:py-20"><div class="max-w-7xl mx-auto px-6"><p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-blue">Liên hệ TITKUL</p><h1 class="tk-hero-title mt-3 max-w-5xl text-4xl sm:text-5xl font-extrabold leading-tight text-tk-navy">Mọi kết nối tốt bắt đầu từ<br><span class="tk-text-shimmer">một cuộc trò chuyện.</span></h1><p class="mt-5 max-w-2xl text-base sm:text-lg leading-relaxed text-tk-muted">Chia sẻ mục tiêu của bạn. Đội ngũ TITKUL sẽ liên hệ để cùng tìm hướng đi phù hợp.</p></div></header>
+    <section class="max-w-7xl mx-auto px-6 py-12 sm:py-16 grid lg:grid-cols-12 gap-8 items-start">
+        <aside class="lg:col-span-5 rounded-3xl border border-tk-line bg-tk-mist p-7 sm:p-9">
+            <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-red">Thông tin liên hệ</p><h2 class="mt-3 text-2xl sm:text-3xl font-extrabold text-tk-navy"><?= tk_site_e($tk_contact_name) ?></h2>
+            <p class="mt-3 text-sm leading-relaxed text-tk-muted">Đội ngũ tư vấn và triển khai của TITKUL sẵn sàng lắng nghe nhu cầu riêng của từng trường học, tổ chức và doanh nghiệp.</p>
+            <div class="mt-7 space-y-5">
+                <div class="border-t border-tk-line pt-4"><span class="text-[10px] font-bold uppercase tracking-widest text-tk-muted">Địa chỉ</span><p class="mt-1 text-sm font-semibold text-tk-navy"><?= tk_site_e($tk_contact_address) ?></p></div>
+                <div class="border-t border-tk-line pt-4"><span class="text-[10px] font-bold uppercase tracking-widest text-tk-muted">Điện thoại / Hotline</span><p class="mt-1 text-sm font-semibold text-tk-navy"><a href="tel:<?= tk_site_e(preg_replace('/[^0-9+]/', '', $tk_contact_phone)) ?>"><?= tk_site_e($tk_contact_phone) ?></a> · <a href="tel:<?= tk_site_e(preg_replace('/[^0-9+]/', '', $tk_contact_hotline)) ?>"><?= tk_site_e($tk_contact_hotline) ?></a></p></div>
+                <div class="border-t border-tk-line pt-4"><span class="text-[10px] font-bold uppercase tracking-widest text-tk-muted">Email</span><p class="mt-1 text-sm font-semibold text-tk-blue"><a href="mailto:<?= tk_site_e($tk_contact_email) ?>"><?= tk_site_e($tk_contact_email) ?></a></p></div>
+            </div>
+            <div class="mt-7 rounded-2xl border border-tk-line bg-white p-5"><p class="text-[10px] font-bold uppercase tracking-widest text-tk-red">Khi liên hệ cùng TITKUL</p><ul class="mt-3 space-y-2 text-sm font-medium text-tk-navy"><li>✓ Trao đổi theo bài toán thực tế của đơn vị</li><li>✓ Sắp xếp demo Web / App / MiniApp</li><li>✓ Tư vấn lộ trình tập huấn và đồng hành</li></ul></div>
+        </aside>
+
+        <div class="lg:col-span-7 rounded-3xl border border-tk-line bg-white p-6 sm:p-9 shadow-[0_14px_40px_rgba(7,27,67,0.06)]">
+            <p class="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-blue">Gửi lời nhắn</p><h2 class="mt-2 text-2xl sm:text-3xl font-extrabold text-tk-navy">Hãy cho chúng tôi biết<br class="hidden sm:block"> bạn đang cần gì.</h2>
+            <form class="validation-contact mt-7 space-y-4" method="post" action="" enctype="multipart/form-data" autocomplete="on">
+                <div class="grid sm:grid-cols-2 gap-4">
+                    <label class="block text-xs font-bold text-tk-navy">Họ và tên <span class="text-tk-red">*</span><input name="ten" type="text" autocomplete="name" required class="mt-1.5 w-full rounded-xl border border-tk-line bg-tk-mist/60 px-4 py-3 text-sm font-normal text-tk-ink focus:border-tk-blue focus:bg-white focus:outline-none focus:ring-4 focus:ring-tk-blue/10"><small class="invalid-feedback block mt-1 text-xs text-tk-red"><?= vuilongnhaphoten ?></small></label>
+                    <label class="block text-xs font-bold text-tk-navy">Số điện thoại <span class="text-tk-red">*</span><input name="dienthoai" type="tel" autocomplete="tel" required class="mt-1.5 w-full rounded-xl border border-tk-line bg-tk-mist/60 px-4 py-3 text-sm font-normal text-tk-ink focus:border-tk-blue focus:bg-white focus:outline-none focus:ring-4 focus:ring-tk-blue/10"><small class="invalid-feedback block mt-1 text-xs text-tk-red"><?= vuilongnhapsodienthoai ?></small></label>
+                </div>
+                <label class="block text-xs font-bold text-tk-navy">Email<input name="email" type="email" autocomplete="email" class="mt-1.5 w-full rounded-xl border border-tk-line bg-tk-mist/60 px-4 py-3 text-sm font-normal text-tk-ink focus:border-tk-blue focus:bg-white focus:outline-none focus:ring-4 focus:ring-tk-blue/10"><small class="invalid-feedback block mt-1 text-xs text-tk-red"><?= vuilongnhapdiachiemail ?></small></label>
+                <fieldset><legend class="mb-2 text-xs font-bold text-tk-navy">Lĩnh vực hoạt động</legend><div class="flex flex-wrap gap-2"><label class="cursor-pointer"><input type="checkbox" name="linhvuc[]" value="Trường học" class="peer sr-only"><span class="inline-block rounded-full border border-tk-line px-4 py-2 text-xs font-bold text-tk-muted transition peer-checked:border-tk-blue peer-checked:bg-tk-blue peer-checked:text-white">Trường học</span></label><label class="cursor-pointer"><input type="checkbox" name="linhvuc[]" value="Công ty/Doanh nghiệp" class="peer sr-only"><span class="inline-block rounded-full border border-tk-line px-4 py-2 text-xs font-bold text-tk-muted transition peer-checked:border-tk-blue peer-checked:bg-tk-blue peer-checked:text-white">Doanh nghiệp</span></label><label class="cursor-pointer"><input type="checkbox" name="linhvuc[]" value="Khu Công nghiệp" class="peer sr-only"><span class="inline-block rounded-full border border-tk-line px-4 py-2 text-xs font-bold text-tk-muted transition peer-checked:border-tk-blue peer-checked:bg-tk-blue peer-checked:text-white">Khu công nghiệp</span></label><label class="cursor-pointer"><input type="checkbox" name="linhvuc[]" value="Khác" class="peer sr-only"><span class="inline-block rounded-full border border-tk-line px-4 py-2 text-xs font-bold text-tk-muted transition peer-checked:border-tk-blue peer-checked:bg-tk-blue peer-checked:text-white">Khác</span></label></div></fieldset>
+                <label class="block text-xs font-bold text-tk-navy">Nội dung<textarea name="noidung" rows="5" placeholder="Chia sẻ ngắn gọn nhu cầu của bạn" class="mt-1.5 w-full rounded-xl border border-tk-line bg-tk-mist/60 px-4 py-3 text-sm font-normal text-tk-ink focus:border-tk-blue focus:bg-white focus:outline-none focus:ring-4 focus:ring-tk-blue/10"></textarea></label>
+                <input type="hidden" name="diachi" value=""><input type="hidden" name="tieude" value="Liên hệ từ website"><input type="hidden" name="recaptcha_response_contact" id="recaptchaResponseContact">
+                <?php if (!empty($config['googleAPI']['recaptcha']['sitekey'])) { ?><div class="g-recaptcha" data-sitekey="<?= tk_site_e($config['googleAPI']['recaptcha']['sitekey']) ?>"></div><?php } ?>
+                <button class="inline-flex items-center gap-2 rounded-full bg-tk-blue px-7 py-3.5 text-sm font-bold text-white shadow-md transition hover:bg-tk-blue-dark" type="submit" name="submit-contact">Gửi yêu cầu ↗</button>
+                <p class="text-xs text-tk-muted">Thông tin của bạn được sử dụng để phản hồi yêu cầu tư vấn.</p>
+            </form>
+        </div>
+    </section>
+</main>

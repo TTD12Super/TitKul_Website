@@ -1,0 +1,56 @@
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE
+.vscode/
+.idea/
+*.suo
+*.user
+node_modules/
+
+# Logs
+*.log
+logs/
+
+# Cache
+caches/*
+!caches/.htaccess
+*.cache
+
+# Uploads (nếu người dùng upload ảnh)
+uploads/
+images/uploads/
+*.mp4
+
+# Config chứa thông tin nhạy cảm
+config.local.php
+.env
+.env.*
+
+# Nếu file này chứa password DB
+libraries/config.php
+
+# Nested Git Repository
+assets/dflip/dflip/.git/
+
+# Backup
+*.bak
+*.old
+*.tmp
+
+# Database
+*.sql
+!sota_db.sql
+*.jpg
+*.png
+*.pdf
+*copy.php
+!assets/images/titkul/h2school-dashboard-demo.jpg
+!assets/images/titkul/titkul-company-logo.png
+!assets/images/titkul/practical/*.png
+!assets/images/titkul/section-4/h2school/*.png
+!assets/images/titkul/section-4/hd-school/*.png
+!assets/images/titkul/section-4/miniapp/*.png
+!assets/images/titkul/section-4/website-quan-ly-truong-hoc/*.png
