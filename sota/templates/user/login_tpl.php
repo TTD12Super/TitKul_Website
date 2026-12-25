@@ -154,13 +154,16 @@
 		$.ajax({
 			type: 'POST',
 			dataType: 'json',
-			url: 'ajax/ajax_login.php',
-			async: false,
+			url: (window.SOTA_API_BASE_URL || '') + '/api/auth/login',
+			contentType: 'application/json',
+			xhrFields: { withCredentials: true },
+			async: true,
 			/*data: {username:username,password:password,remember:remember},*/
-			data: {
+			data: JSON.stringify({
 				username: username,
-				password: password
-			},
+				password: password,
+				remember: !!(remember1 && remember1.checked)
+			}),
 			success: function(result) {
 				if (result.success) {
 					window.location = "index.php";
@@ -176,6 +179,15 @@
 					$(".alert-login").addClass("alert-danger");
 					$(".alert-login").html(result.error);
 				}
+			},
+			error: function(xhr) {
+				var message = (xhr.responseJSON && xhr.responseJSON.detail) ? xhr.responseJSON.detail : 'Không thể kết nối FastAPI local';
+				$(".alert-login").removeClass("d-none alert-success").addClass("alert-danger").html(message);
+				$(".show-password").removeClass("disabled");
+				$(".btn-login .sk-chase").addClass("d-none");
+				$(".btn-login span").removeClass("d-none");
+				$(".btn-login").attr("disabled", false);
+				$("#username, #password").attr("disabled", false);
 			}
 		});
 	}

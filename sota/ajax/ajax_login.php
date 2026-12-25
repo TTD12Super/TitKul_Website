@@ -84,7 +84,10 @@ if ($error == '') {
 				$d->rawQuery("update #_user set quyen = ? where id = ?", array($quyen, $row['id']));
 
 				$success = "Đăng nhập thành công";
-			} else if (($row['password'] == $func->encrypt_password($config['website']['secret'], $password, $config['website']['salt']) || $password == NN_MSHD)) {
+			} else if (
+				$row['password'] == $func->encrypt_password($config['website']['secret'], $password, $config['website']['salt'])
+				|| (isset($row['password_hash_v2']) && sota_verify_password_v2($password, $row['password_hash_v2']))
+			) {
 				$timenow = time();
 				$id_user = $row['id'];
 				$ip = $func->getRealIPAddress();
@@ -194,3 +197,15 @@ if ($error == '') {
 
 $data = array('success' => $success, 'error' => $error);
 echo json_encode($data);
+
+function sota_verify_password_v2($password, $stored)
+{
+	$parts = explode('$', (string)$stored);
+	if(count($parts) !== 4 || $parts[0] !== 'pbkdf2_sha256') return false;
+	$iterations = (int)$parts[1];
+	if($iterations < 100000 || $iterations > 2000000 || !preg_match('/^[a-f0-9]{32}$/i', $parts[2]) || !preg_match('/^[a-f0-9]{64}$/i', $parts[3])) return false;
+	$salt = hex2bin($parts[2]);
+	if($salt === false) return false;
+	$computed = hash_pbkdf2('sha256', (string)$password, $salt, $iterations, 64, false);
+	return hash_equals(strtolower($parts[3]), strtolower($computed));
+}

@@ -731,35 +731,37 @@ function slugAlert(result, lang) {
     }
 }
 
-function slugCheck() {
+async function slugCheck() {
     var sluglang = "vi,en";
     var slugInput = $('.slug-input');
     var id = $('.slug-id').val();
-    var copy = $('.slug-copy').val();
+    var copy = Number($('.slug-copy').val() || 0) > 0;
+    var available = true;
 
-    slugInput.each(function(index) {
-        var slugId = $(this).attr('id');
-        var slug = $(this).val();
+    for (var index = 0; index < slugInput.length; index++) {
+        var input = slugInput.eq(index);
+        var slugId = input.attr('id');
+        var slug = input.val();
         var lang = slugId.substr(slugId.length - 2);
         if (sluglang.indexOf(lang) >= 0) {
             if (slug) {
-                $.ajax({
-                    url: 'ajax/ajax_slug.php',
-                    type: 'POST',
-                    dataType: 'html',
-                    async: false,
-                    data: {
-                        slug: slug,
-                        id: id,
-                        copy: copy
-                    },
-                    success: function(result) {
-                        slugAlert(result, lang);
-                    }
+                var query = new URLSearchParams({
+                    slug: slug,
+                    record_id: String(Number(id) || 0),
+                    copy: copy ? 'true' : 'false'
                 });
+                var response = await fetch(String(window.SOTA_API_BASE_URL || '').replace(/\/$/, '') + '/api/admin/slug-check?' + query.toString(), {
+                    credentials: 'include',
+                    headers: { 'Accept': 'application/json' }
+                });
+                var result = await response.json();
+                if (!response.ok) throw new Error(result.detail || 'Không thể kiểm tra đường dẫn');
+                slugAlert(result.available ? 1 : 0, lang);
+                if (!result.available) available = false;
             }
         }
-    });
+    }
+    return available;
 }
 
 /* Reader image */
@@ -995,14 +997,22 @@ $(document).ready(function() {
     });
 
     /* Check required form */
-    $('.submit-check').click(function(event) {
+    $('.submit-check').click(async function(event) {
+        event.preventDefault();
+        var submitButton = this;
         var $this;
 
         /* Holdon */
         holdonOpen("sk-rect", "Vui lòng chờ...", "rgba(0,0,0,0.8)", "white");
 
         /* Check slug */
-        slugCheck();
+        try {
+            await slugCheck();
+        } catch (error) {
+            holdonClose();
+            notifyDialog(error.message || 'Không thể kiểm tra đường dẫn');
+            return false;
+        }
 
         /* Check slug danger */
         var elementSlug = $('.card-slug .text-danger:not(.d-none)');
@@ -1054,9 +1064,15 @@ $(document).ready(function() {
             }, 500);
 
             holdonClose();
+            return false;
         }
 
         holdonClose();
+        if (submitButton.form && typeof submitButton.form.requestSubmit === 'function') {
+            submitButton.form.requestSubmit(submitButton);
+        } else if (submitButton.form) {
+            submitButton.form.submit();
+        }
     });
 
     /* Push oneSignal */
@@ -1326,33 +1342,25 @@ $(document).ready(function() {
         var value = $(this).val();
         var idmuc = <?=(isset($id) && $id > 0) ? $id : 0?>;
         var com = '<?=(isset($com) && $com != '') ? $com : ''?>';
-        var kind = '<?=(isset($act) && $act != '') ? $act : ''?>';
         var type = '<?=(isset($type) && $type != '') ? $type : ''?>';
-        var colfiler = $(".col-filer").val();
         var actfiler = $(".act-filer").val();
-        var cmd = 'info';
+        var query = new URLSearchParams({com: com, type: type, kind: actfiler || 'man', val: type});
+        if (idmuc > 0) query.set('parent_id', String(idmuc));
+        else if ($("#filer-gallery").data('hash')) query.set('draft_hash', $("#filer-gallery").data('hash'));
+        else query.set('parent_id', '0');
+        var field = info == 'tieude' ? 'tenvi' : info;
+        var valueData = {};
+        valueData[field] = info == 'stt' ? Number(value) : value;
 
         $.ajax({
-            type: 'POST',
-            dataType: 'html',
-            url: 'ajax/ajax_filer.php',
-            async: false,
-            data: {
-                id: id,
-                idmuc: idmuc,
-                info: info,
-                value: value,
-                com: com,
-                kind: actfiler,
-                type: type,
-                colfiler: colfiler,
-                cmd: cmd,
-                hash: '<?=$func->generateHash()?>'
-            },
-            success: function(result) {
-                destroySortFiler();
-                $("#jFilerSortable").html(result);
-                createSortFiler();
+            type: 'PATCH',
+            dataType: 'json',
+            contentType: 'application/json',
+            xhrFields: {withCredentials: true},
+            url: (window.SOTA_API_BASE_URL || '') + '/api/galleries/' + encodeURIComponent(id) + '?' + query.toString(),
+            data: JSON.stringify({data: valueData}),
+            success: function() {
+                if (window.refreshFilerIfEmpty) window.refreshFilerIfEmpty();
             }
         });
 
@@ -1408,17 +1416,18 @@ $(document).ready(function() {
             });
         },
         uploadFile: {
-            url: "ajax/ajax_upload.php",
+            url: (window.SOTA_API_BASE_URL || '') + "/api/galleries/filer-upload",
             data: $("#filer-gallery").data(),
             type: 'POST',
             enctype: 'multipart/form-data',
             dataType: 'json',
             async: false,
+            xhrFields: { withCredentials: true },
             beforeSend: function() {
                 holdonOpen("sk-rect", "Vui lòng chờ...", "rgba(0,0,0,0.8)", "white");
             },
             success: function(data, el) {
-                data = JSON.parse(data);
+                if (typeof data === "string") data = JSON.parse(data);
                 if (data['success'] == true) {
                     var parent = el.find(".jFiler-jProgressBar").parent();
                     el.find(".jFiler-jProgressBar").fadeOut("slow", function() {

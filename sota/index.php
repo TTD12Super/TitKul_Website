@@ -1,5 +1,11 @@
 <?php
 	session_start();
+	if(isset($_GET['elfinder'])){
+		header('Location: elfinder/index.php', true, 302);
+		exit;
+	}
+	require_once __DIR__ . '/api-config.php';
+	$sotaApiBaseUrl = sota_api_base_url();
 	define('LIBRARIES','../libraries/');
 	define('SOURCES','./sources/');
 	define('TEMPLATE','./templates/');
@@ -54,16 +60,11 @@
 	/* Requick */
 	include_once LIBRARIES."requick.php";
 
-	if(isset($_GET['elfinder'])){    
-        require_once "elfinder/php/connector.minimal.php";
-        exit;
-    }
-	
-
 ?>
 <!DOCTYPE html>
 <html lang="vi">
 <head>
+	<script>window.SOTA_API_BASE_URL = <?=json_encode($sotaApiBaseUrl, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_SLASHES)?>;</script>
 	<meta charset="utf-8">
 	<meta http-equiv="X-UA-Compatible" content="IE=edge">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
@@ -217,6 +218,7 @@
 			</div>
 			<?php include TEMPLATE.LAYOUT."footer.php"; ?>
 			<?php include "assets/js/myscript.php"; ?>
+			<script src="assets/js/api-bridge.js"></script>
 			 
 		</div>
 	<?php } else { include TEMPLATE."user/login_tpl.php" ; } ?>

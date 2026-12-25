@@ -31,9 +31,10 @@ Yêu cầu:
     $prompt .= '+ Email: ' . $optsetting['email'];
     // $prompt = 'Tạo hình ảnh đèn trang trí từ các website thương mại điện tử hoặc nội thất. Ảnh phải rõ nét, không lỗi tải, đúng chủ đề đèn trang trí (đèn thả trần, đèn led, đèn tường...). Đảm bảo link ảnh trực tiếp là hợp lệ (tránh lỗi 404 hoặc ảnh trắng). trả về các thẻ img
     // ';
-    $apiKey = getenv('GOOGLE_API_KEY') ?: ''; // Thay bằng API Key của bạn
-
-    $url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" . $apiKey;
+    $apiKey = getenv('GEMINI_API_KEY') ?: '';
+    if ($apiKey === '') { http_response_code(503); echo 'Gemini API chưa được cấu hình'; exit; }
+    $model = getenv('GEMINI_MODEL') ?: 'gemini-3.5-flash-lite';
+    $url = 'https://generativelanguage.googleapis.com/v1beta/models/' . rawurlencode($model) . ':generateContent';
 
     // Dữ liệu bạn muốn gửi
     $data = [
@@ -53,6 +54,8 @@ Yêu cầu:
     curl_setopt($ch, CURLOPT_POST, true);
     curl_setopt($ch, CURLOPT_HTTPHEADER, [
         'Content-Type: application/json'
+    ,
+        'x-goog-api-key: ' . $apiKey
     ]);
     curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data));
 

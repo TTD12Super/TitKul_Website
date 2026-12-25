@@ -43,34 +43,8 @@
 	/* Create lang */
 	function get_create()
 	{
-		global $d, $config, $func, $curPage;
-
-		$flag = 0;
-		foreach($config['website']['lang'] as $k => $v)
-		{
-			$lang = $d->rawQuery("select giatri, lang$k from #_lang");
-			if(file_exists(LIBRARIES."lang/lang".$k.".php"))
-			{
-				$langfile = fopen(LIBRARIES."lang/lang".$k.".php", "w") or $func->transfer("Không thể tạo tập tin.","index.php?com=lang&act=man&p=".$curPage, false);
-
-				$flag++;
-				$str = '<?php';
-				for($i=0;$i<count($lang);$i++) $str .= PHP_EOL.'define("'.$lang[$i]['giatri'].'","'.$lang[$i]['lang'.$k].'");';
-				$str .= PHP_EOL.'?>';
-
-				fwrite($langfile, $str);
-				fclose($langfile);
-			}
-		}
-
-		if(!$flag)
-		{
-			$func->transfer("Tạo tập tin ngôn ngữ thất bại","index.php?com=lang&act=man&p=".$curPage, false);
-		}
-		else
-		{
-			$func->transfer("Tạo tập tin ngôn ngữ thành công","index.php?com=lang&act=man&p=".$curPage);
-		}
+		global $func, $curPage;
+		$func->transfer("Thao tác tạo tệp ngôn ngữ được xử lý qua FastAPI.", "index.php?com=lang&act=man&p=".$curPage, false);
 	}
 
 	/* Get lang */
@@ -115,22 +89,11 @@
 	/* Save lang */
 	function save_item()
 	{
-		global $d, $curPage, $func, $config;
-
+		global $d, $curPage, $func;
 		if(empty($_POST)) $func->transfer("Không nhận được dữ liệu", "index.php?com=lang&act=man&p=".$curPage, false);
-
 		$id = (isset($_POST['id'])) ? htmlspecialchars($_POST['id']) : 0;
-		
-		/* Post dữ liệu */
 		$data = (isset($_POST['data'])) ? $_POST['data'] : null;
-		if($data)
-		{
-			foreach($data as $column => $value)
-			{
-				$data[$column] = htmlspecialchars($value);
-			}
-		}
-
+		if($data) foreach($data as $column => $value) $data[$column] = htmlspecialchars($value);
 		if($id)
 		{
 			$d->where('id', $id);
@@ -148,13 +111,10 @@
 	function delete_item()
 	{
 		global $d, $func, $curPage;
-
 		$id = (isset($_GET['id'])) ? htmlspecialchars($_GET['id']) : 0;
-
 		if($id)
 		{
 			$row = $d->rawQueryOne("select id from #_lang where id = ? limit 0,1",array($id));
-
 			if($row['id'])
 			{
 				$d->rawQuery("delete from #_lang where id = ?",array($id));
@@ -165,15 +125,12 @@
 		elseif(isset($_GET['listid']))
 		{
 			$listid = explode(",",$_GET['listid']);
-
 			for($i=0;$i<count($listid);$i++)
 			{
 				$id = htmlspecialchars($listid[$i]);
 				$row = $d->rawQueryOne("select id from #_lang where id = ? limit 0,1",array($id));
-
 				if($row['id']) $d->rawQuery("delete from #_lang where id = ?",array($id));
 			}
-			
 			$func->transfer("Xóa dữ liệu thành công", "index.php?com=lang&act=man&p=".$curPage);
 		}
 		else $func->transfer("Không nhận được dữ liệu", "index.php?com=lang&act=man&p=".$curPage, false);

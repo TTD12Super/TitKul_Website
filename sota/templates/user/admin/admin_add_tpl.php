@@ -40,7 +40,7 @@
 							</label>
 							<div class="row align-items-center">
 								<div class="col-6"><input type="password" class="form-control" name="new-password" id="new-password" placeholder="Mật khẩu mới"></div>
-								<div class="col-6"><a class="btn btn-sm bg-gradient-primary text-sm" href="#" onclick="randomPassword()"><i class="fas fa-random mr-2"></i>Tạo mật khẩu</a></div>
+								<div class="col-6"><a class="btn btn-sm bg-gradient-primary text-sm" href="#" onclick="randomPassword(); return false;"><i class="fas fa-random mr-2"></i>Tạo mật khẩu</a></div>
 							</div>
 						</div>
 						<div class="form-group col-xl-4 col-lg-6 col-md-6">
@@ -50,7 +50,7 @@
 					<?php } else { ?>
 						<div class="form-group col-xl-4 col-lg-6 col-md-6">
 							<label for="username">Tài khoản: <span class="text-danger">*</span></label>
-							<input type="text" class="form-control" name="data[username]" id="username" placeholder="Tài khoản" value="<?=@$item['username']?>" required>
+							<input type="text" class="form-control" name="data[username]" id="username" placeholder="Tài khoản" value="<?=@$item['username']?>" readonly required>
 						</div>
 						<div class="form-group col-xl-4 col-lg-6 col-md-6">
 							<label for="ten">Họ tên: <span class="text-danger">*</span></label>
@@ -96,14 +96,23 @@
 <script type="text/javascript">
 	function randomPassword()
 	{
+		var charset = "!@#$%^&*()?abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+		var length = 16;
 		var chuoi = "";
-		for(i=0;i<9;i++)
-		{
-			chuoi += "!@#$%^&*()?abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890".charAt(Math.floor(Math.random()*62));
+		if (window.crypto && typeof window.crypto.getRandomValues === "function") {
+			var values = new Uint32Array(length);
+			window.crypto.getRandomValues(values);
+			for (var i = 0; i < length; i++) {
+				chuoi += charset.charAt(values[i] % charset.length);
+			}
+		} else {
+			for (var j = 0; j < length; j++) {
+				chuoi += charset.charAt(Math.floor(Math.random() * charset.length));
+			}
 		}
 		jQuery('#new-password').val(chuoi);
 		jQuery('#renew-password').val(chuoi);
-		jQuery('#show-password').html(chuoi);
+		jQuery('#show-password').text(chuoi);
 	}
 	
 	$(document).ready(function(){

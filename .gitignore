@@ -9,6 +9,8 @@ desktop.ini
 *.suo
 *.user
 node_modules/
+__pycache__/
+*.py[cod]
 
 # Logs
 *.log
@@ -28,6 +30,7 @@ images/uploads/
 config.local.php
 .env
 .env.*
+.venv/
 
 # Nếu file này chứa password DB
 libraries/config.php
@@ -43,6 +46,7 @@ assets/dflip/dflip/.git/
 # Database
 *.sql
 !sota_db.sql
+!sota_api/migrations/*.sql
 *.jpg
 *.png
 *.pdf
@@ -54,3 +58,6 @@ assets/dflip/dflip/.git/
 !assets/images/titkul/section-4/hd-school/*.png
 !assets/images/titkul/section-4/miniapp/*.png
 !assets/images/titkul/section-4/website-quan-ly-truong-hoc/*.png
+
+# Local FastAPI runtime data and database copy
+sota_api/.runtime/

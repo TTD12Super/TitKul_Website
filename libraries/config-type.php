@@ -95,18 +95,18 @@
 
     /* Quản lý tài khoản */
     $config['user']['active'] = true;
-    $config['user']['admin'] = false;
-    $config['user']['visitor'] = false;
+    $config['user']['admin'] = true;
+    $config['user']['visitor'] = true;
 
     /* Quản lý phân quyền */
-    $config['permission'] = false;
+    $config['permission'] = true;
 
     /* Quản lý địa điểm */
-    $config['places']['active'] = false;
-    $config['places']['placesship'] = false;
+    $config['places']['active'] = true;
+    $config['places']['placesship'] = true;
 
     /* Quản lý giỏ hàng */
-    $config['order']['active'] = false;
+    $config['order']['active'] = true;
     $config['order']['search'] = true;
     $config['order']['excel'] = true;
     $config['order']['word'] = true;
@@ -115,5 +115,5 @@
     $config['order']['thumb'] = '100x100x1';
 
     /* Quản lý thông báo đẩy */
-    $config['onesignal'] = false;
+    $config['onesignal'] = true;
 ?>

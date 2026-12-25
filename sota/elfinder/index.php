@@ -1,3 +1,8 @@
+<?php
+require_once __DIR__ . '/../api-config.php';
+$apiBase = sota_api_base_url();
+$connectorUrl = $apiBase . '/api/elfinder';
+?>
 <!DOCTYPE html>
 <html>
 	<head>
@@ -15,7 +20,9 @@
 				// Documentation for client options:
 				// https://github.com/Studio-42/elFinder/wiki/Client-configuration-options
 				defaultOpts : {
-					url : '../index.php?elfinder=1', // or connector.maximal.php : connector URL (REQUIRED)
+					url : <?=json_encode($connectorUrl, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_SLASHES)?>,
+					cors : true,
+					xhrFields : { withCredentials : true },
 					commandsOptions : {
 						edit : {
 							extraOptions : {

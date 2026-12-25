@@ -11,9 +11,10 @@ if (isset($_POST["key"])) {
     $prompt = 'Viết "1" tiêu đề bài viết chuẩn SEO, hướng đến người dùng có nhu cầu xây nhà. Từ khóa chính là "'.$key.'". Mỗi tiêu đề nên rõ ràng, kích thích sự tò mò, dài từ 8–15 từ, phù hợp để làm tiêu đề blog hoặc trang dịch vụ. Lưu ý kết quả chỉ trả về 1 tiêu đề, Không được viết lại các câu như “Dưới đây là…”, “Bài viết này sẽ trình bày…”, hoặc bất kỳ phần giới thiệu mang tính hệ thống.';
 
 
-    $apiKey = getenv('GOOGLE_API_KEY') ?: ''; // Thay bằng API Key của bạn
-
-    $url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" . $apiKey;
+    $apiKey = getenv('GEMINI_API_KEY') ?: '';
+    if ($apiKey === '') { http_response_code(503); echo 'Gemini API chưa được cấu hình'; exit; }
+    $model = getenv('GEMINI_MODEL') ?: 'gemini-3.5-flash-lite';
+    $url = 'https://generativelanguage.googleapis.com/v1beta/models/' . rawurlencode($model) . ':generateContent';
 
     // Dữ liệu bạn muốn gửi
     $data = [
@@ -33,6 +34,8 @@ if (isset($_POST["key"])) {
     curl_setopt($ch, CURLOPT_POST, true);
     curl_setopt($ch, CURLOPT_HTTPHEADER, [
         'Content-Type: application/json'
+    ,
+        'x-goog-api-key: ' . $apiKey
     ]);
     curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data));
 

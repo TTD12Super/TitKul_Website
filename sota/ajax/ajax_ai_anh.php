@@ -10,9 +10,10 @@ if (isset($_POST["key"])) {
     $prompt = "tạo 1 ảnh thực tế nhà phố, không cần gợi ý, không ràng buộc yêu cầu.";
 
 
-    $apiKey = getenv('GOOGLE_API_KEY') ?: ''; // Thay bằng API Key của bạn
-
-    $url = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=' . $apiKey;
+    $apiKey = getenv('GEMINI_API_KEY') ?: '';
+    if ($apiKey === '') { http_response_code(503); echo 'Gemini API chưa được cấu hình'; exit; }
+    $model = getenv('GEMINI_MODEL') ?: 'gemini-3.5-flash-lite';
+    $url = 'https://generativelanguage.googleapis.com/v1beta/models/' . rawurlencode($model) . ':generateContent';
 
     $prompt = 'A futuristic city skyline at sunset, with flying cars and towering skyscrapers.'; // Thay đổi prompt theo ý muốn của bạn
     
@@ -28,7 +29,7 @@ if (isset($_POST["key"])) {
     
     $options = [
         'http' => [
-            'header'  => "Content-type: application/json\r\n",
+            'header'  => "Content-Type: application/json\r\nx-goog-api-key: {$apiKey}\r\n",
             'method'  => 'POST',
             'content' => json_encode($data)
         ]

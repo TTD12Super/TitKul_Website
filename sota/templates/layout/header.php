@@ -136,7 +136,10 @@
     }
 
     function refreshNotify() {
-        $.getJSON('ajax/ajax_notify.php', function (data) {
+        var apiBase = String(window.SOTA_API_BASE_URL || '').replace(/\/$/, '');
+        fetch(apiBase + '/api/admin/notifications', { credentials: 'include', headers: { 'Accept': 'application/json' } })
+        .then(function (response) { if (!response.ok) throw new Error('Không thể tải thông báo'); return response.json(); })
+        .then(function (data) {
             if (!data) return;
             var badge = document.getElementById('notifyBadgeTotal');
             setBadge(badge, data.total);
@@ -161,13 +164,15 @@
                 }
             }
             lastTotal = data.total;
-        });
+        })
+        .catch(function () {});
     }
 
     var style = document.createElement('style');
     style.textContent = '@keyframes notifyShake{0%,100%{transform:rotate(0)}20%,60%{transform:rotate(14deg)}40%,80%{transform:rotate(-14deg)}}';
     document.head.appendChild(style);
 
+    window.sotaRefreshNotifications = refreshNotify;
     setInterval(refreshNotify, 30000);
 })();
 </script>
