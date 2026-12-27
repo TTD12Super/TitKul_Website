@@ -1,0 +1,160 @@
+/* Layout primitives for the current-home prototype that are missing from the legacy utility build. */
+.tk-current-home .tk-home-hero-grid {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  width: 100%;
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 64px 24px;
+  gap: 24px;
+}
+
+.tk-current-home .tk-home-hero-copy,
+.tk-current-home .tk-home-hero-visual {
+  box-sizing: border-box;
+  min-width: 0;
+  grid-column: auto;
+}
+
+.tk-current-home .tk-home-hero-visual {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 380px;
+}
+
+.tk-current-home .tk-hero-title {
+  font-size: 36px;
+  line-height: 1.12;
+}
+
+.tk-current-home .tk-orbit-stage {
+  position: relative;
+  display: flex;
+  width: 400px;
+  height: 400px;
+  align-items: center;
+  justify-content: center;
+}
+
+.tk-current-home .tk-home-hero-visual > .tk-orbit-stage > .tk-tilt {
+  box-sizing: border-box;
+  width: 300px;
+  flex: 0 0 auto;
+}
+
+.tk-current-home .tk-home-hero-visual > .tk-orbit-stage > .tk-tilt img {
+  display: block;
+  width: 100%;
+  height: 196px;
+  object-fit: cover;
+  object-position: top;
+}
+
+.site-mobile-drawer { display: none; }
+.site-mobile-drawer.is-open { display: block; }
+.site-header--compact .site-header__top { display: none; }
+
+@media (min-width: 640px) {
+  .tk-current-home .tk-hero-title { font-size: 48px; }
+}
+
+@media (min-width: 1024px) {
+  .tk-current-home .tk-home-hero-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 48px;
+    padding: 96px 24px;
+  }
+
+  .tk-current-home .tk-home-hero-visual { min-height: 440px; }
+  .tk-current-home .tk-hero-title { font-size: 58px; line-height: 1.06; }
+  .tk-current-home .tk-home-hero-visual > .tk-orbit-stage > .tk-tilt { width: 340px; }
+}
+
+@media (min-width: 1024px) {
+  .site-mobile-drawer { display: none !important; }
+}
+
+@media (max-width: 639px) {
+  .tk-current-home .tk-home-hero-grid {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    padding: 44px 16px 24px;
+  }
+
+  .tk-current-home .tk-home-hero-copy,
+  .tk-current-home .tk-home-hero-visual {
+    box-sizing: border-box;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .tk-current-home .tk-home-hero-copy > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .tk-current-home .tk-hero-title {
+    font-size: clamp(30px, 8vw, 32px) !important;
+    line-height: 1.12 !important;
+  }
+
+  .tk-current-home .tk-home-hero-visual {
+    min-height: 300px;
+    overflow: hidden;
+  }
+
+  .tk-current-home .tk-orbit-stage {
+    box-sizing: border-box;
+    flex: 0 0 auto;
+    width: min(400px, calc(100vw - 32px));
+    height: min(400px, calc(100vw - 32px));
+    margin: -12px auto -46px;
+    transform: scale(.78);
+    transform-origin: center;
+  }
+
+  .tk-current-home .data-content {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .tk-current-home .data-content > article {
+    min-width: 0;
+  }
+
+  .tk-current-home .data-content > article img {
+    box-sizing: border-box;
+    height: 100%;
+    max-width: calc(50% - 5px);
+    object-fit: contain;
+  }
+
+  .tk-current-home .tk-reveal {
+    opacity: 1;
+    transform: none;
+  }
+
+  .tk-current-home h2,
+  .tk-current-home h3 {
+    overflow-wrap: anywhere;
+  }
+}
+
+.tk-showcase-dialog .tk-cf-slide,
+.tk-showcase-dialog .tk-cf-slide.is-active {
+  position: relative;
+  top: auto;
+  left: auto;
+  z-index: 1;
+  transform: none;
+  margin: 0 auto;
+}
+
+.tk-showcase-dialog .tk-showcase-controls {
+  isolation: isolate;
+}

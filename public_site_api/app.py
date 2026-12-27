@@ -1,0 +1,751 @@
+from __future__ import annotations
+
+import os
+import re
+import json
+import html
+import smtplib
+import ssl
+import threading
+import time
+from email.message import EmailMessage
+from contextlib import contextmanager
+from datetime import date, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Iterator
+from urllib.parse import quote
+
+import pymysql
+from dotenv import load_dotenv
+import httpx
+from fastapi import FastAPI, HTTPException, Path as ApiPath, Query, Request
+from fastapi.responses import JSONResponse, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+load_dotenv(Path(__file__).with_name(".env"))
+
+
+ROOT = Path(os.getenv("PUBLIC_SITE_ROOT", Path(__file__).resolve().parents[1])).resolve()
+PREFIX = os.getenv("PUBLIC_DB_PREFIX", "table_")
+ALLOWED_PREFIX = re.compile(r"^[A-Za-z0-9_]*$")
+if not ALLOWED_PREFIX.fullmatch(PREFIX):
+    raise RuntimeError("PUBLIC_DB_PREFIX contains unsupported characters")
+
+app = FastAPI(title="TITKUL Public Site API", version="0.1.0")
+allowed_origins = [item.strip() for item in os.getenv("PUBLIC_ALLOWED_ORIGINS", "http://127.0.0.1:3001").split(",") if item.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=allowed_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "X-Requested-With"],
+)
+_contact_attempts: dict[str, list[float]] = {}
+_contact_attempts_lock = threading.Lock()
+_registration_attempts: dict[str, list[float]] = {}
+_registration_attempts_lock = threading.Lock()
+
+# Public-page templates reference these buckets for article images, product
+# screenshots, feature photos, and SEO/banner images. The legacy `static`
+# upload directory is created by the admin but is not referenced by a public
+# template in this checkout.
+PUBLIC_MEDIA_BUCKETS = ("news", "photo", "product", "seopage")
+PUBLIC_NEWS_IMAGE_FALLBACK = "/assets/images/titkul/practical/digital-transformation-event.png"
+PUBLIC_PRODUCT_IMAGE_FALLBACK = "/assets/images/titkul/titkul-company-logo.png"
+PUBLIC_PRODUCT_MEDIA_FALLBACK = "/assets/images/titkul/practical/school-solution-demo.png"
+PUBLIC_VIDEO_IMAGE_FALLBACK = "/assets/images/titkul/practical/school-training.png"
+PUBLIC_STATIC_IMAGE_FALLBACK = "/assets/images/titkul/practical/titkul-solutions-booth.png"
+PUBLIC_IMAGE_EXTENSIONS = {".avif", ".gif", ".jpeg", ".jpg", ".png", ".webp"}
+PRIVATE_OR_TEMP_SEGMENTS = {".tmb", ".trash", "backup", "backups", "temp", "tmp"}
+PRIVATE_OR_TEMP_SUFFIXES = {".bak", ".backup", ".old", ".orig", ".swp", "~"}
+
+
+def public_image_path(value: Any, bucket: str, fallback: str) -> str:
+    """Return a browser-safe image URL, mirroring the legacy PHP file check."""
+    photo = str(value or "").strip()
+    if not photo:
+        return fallback
+    if re.match(r"^(?:https?:)?//", photo, re.IGNORECASE):
+        return photo
+
+    if photo.startswith("/assets/"):
+        relative = photo.lstrip("/")
+        candidate = (ROOT / relative).resolve()
+        try:
+            candidate.relative_to(ROOT)
+        except ValueError:
+            return fallback
+        return photo if candidate.is_file() else fallback
+
+    normalized = photo.replace("\\", "/").lstrip("/")
+    for prefix in (f"upload/{bucket}/", f"{bucket}/"):
+        if normalized.startswith(prefix):
+            normalized = normalized[len(prefix):]
+            break
+    parts = normalized.split("/")
+    if (
+        bucket not in PUBLIC_MEDIA_BUCKETS
+        or not normalized
+        or any(part in {"", ".", ".."} or part.startswith(".") for part in parts)
+        or any(part.lower() in PRIVATE_OR_TEMP_SEGMENTS for part in parts)
+        or Path(parts[-1]).suffix.lower() not in PUBLIC_IMAGE_EXTENSIONS
+        or Path(parts[-1]).name.lower().endswith(tuple(PRIVATE_OR_TEMP_SUFFIXES))
+    ):
+        return fallback
+
+    candidate = (ROOT / "upload" / bucket / Path(*parts)).resolve()
+    try:
+        candidate.relative_to((ROOT / "upload" / bucket).resolve())
+    except ValueError:
+        return fallback
+    if not candidate.is_file():
+        return fallback
+    return f"/upload/{bucket}/" + "/".join(quote(part, safe="") for part in parts)
+
+
+def normalize_image_rows(items: list[dict[str, Any]], bucket: str, fallback: str) -> list[dict[str, Any]]:
+    for item in items:
+        if "photo" in item:
+            item["photo"] = public_image_path(item.get("photo"), bucket, fallback)
+    return items
+
+
+class PublicImageFiles(StaticFiles):
+    async def get_response(self, path: str, scope: dict[str, Any]) -> Response:
+        normalized = path.replace("\\", "/")
+        parts = normalized.split("/")
+        filename = parts[-1] if parts else ""
+        lower_parts = [part.lower() for part in parts]
+        lower_filename = filename.lower()
+        if (
+            not normalized
+            or normalized.startswith("/")
+            or any(part in {".", ".."} or part.startswith(".") for part in parts)
+            or any(part in PRIVATE_OR_TEMP_SEGMENTS for part in lower_parts)
+            or Path(filename).suffix.lower() not in PUBLIC_IMAGE_EXTENSIONS
+            or lower_filename.endswith(tuple(PRIVATE_OR_TEMP_SUFFIXES))
+        ):
+            return Response(status_code=404)
+        return await super().get_response(normalized, scope)
+
+if (ROOT / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=ROOT / "assets"), name="site-assets")
+for bucket in PUBLIC_MEDIA_BUCKETS:
+    directory = ROOT / "upload" / bucket
+    if directory.is_dir():
+        app.mount(f"/upload/{bucket}", PublicImageFiles(directory=directory), name=f"site-{bucket}-images")
+
+
+def database_configured() -> bool:
+    return all(os.getenv(name) for name in ("PUBLIC_DB_HOST", "PUBLIC_DB_NAME", "PUBLIC_DB_USER", "PUBLIC_DB_PASSWORD"))
+
+
+@app.exception_handler(pymysql.MySQLError)
+def database_error_handler(_: Request, __: pymysql.MySQLError) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"detail": "Public website database is unavailable"})
+
+
+def table(name: str) -> str:
+    if not re.fullmatch(r"[a-z][a-z0-9_]*", name):
+        raise ValueError("Invalid table name")
+    return f"`{PREFIX}{name}`"
+
+
+def json_value(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    return value
+
+
+@contextmanager
+def connection() -> Iterator[pymysql.connections.Connection]:
+    if not database_configured():
+        raise HTTPException(status_code=503, detail="Public website database is not configured")
+    conn = pymysql.connect(
+        host=os.environ["PUBLIC_DB_HOST"],
+        port=int(os.getenv("PUBLIC_DB_PORT", "3306")),
+        database=os.environ["PUBLIC_DB_NAME"],
+        user=os.environ["PUBLIC_DB_USER"],
+        password=os.environ["PUBLIC_DB_PASSWORD"],
+        charset="utf8mb4",
+        cursorclass=pymysql.cursors.DictCursor,
+        connect_timeout=5,
+        read_timeout=10,
+        write_timeout=10,
+        autocommit=False,
+    )
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def rows(sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+    try:
+        with connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(sql, params)
+                return [{key: json_value(value) for key, value in row.items()} for row in cursor.fetchall()]
+    except HTTPException:
+        raise
+    except pymysql.MySQLError as error:
+        raise HTTPException(status_code=503, detail="Public website database query failed") from error
+
+
+def one(sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
+    found = rows(sql, params)
+    return found[0] if found else None
+
+
+def lang_columns(lang: str) -> tuple[str, str, str]:
+    # Language is constrained before interpolation into legacy column names.
+    language = "en" if lang == "en" else "vi"
+    return (f"ten{language}", f"mota{language}", f"noidung{language}")
+
+
+def localized_column(vietnamese: str, english: str, lang: str) -> str:
+    if lang == "en":
+        return f"COALESCE(NULLIF(TRIM(`{english}`), ''), NULLIF(TRIM(`{vietnamese}`), ''))"
+    return f"NULLIF(TRIM(`{vietnamese}`), '')"
+
+
+def product_select(lang: str) -> str:
+    title = localized_column("tenvi", "tenen", lang)
+    summary = localized_column("motavi", "motaen", lang)
+    body = localized_column("noidungvi", "noidungen", lang)
+    return f"id, type, {title} AS title, tenkhongdauvi AS slug_vi, tenkhongdauen AS slug_en, {summary} AS summary, {body} AS body, photo, gia AS price, giamoi AS sale_price, masp AS code, noibat AS featured, ngaytao AS created_at"
+
+
+def article_select(lang: str) -> str:
+    title = localized_column("tenvi", "tenen", lang)
+    summary = localized_column("motavi", "motaen", lang)
+    body = localized_column("noidungvi", "noidungen", lang)
+    return f"id, id_list, type, {title} AS title, tenkhongdauvi AS slug_vi, tenkhongdauen AS slug_en, {summary} AS summary, {body} AS body, photo, ngaytao AS created_at, noibat AS featured, diachi AS address, nghenghiep AS occupation, link"
+
+
+class ContactRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    ten: str = Field(min_length=2, max_length=150)
+    dienthoai: str = Field(min_length=7, max_length=40)
+    email: str = Field(default="", max_length=254)
+    diachi: str = Field(default="", max_length=500)
+    tieude: str = Field(default="Liên hệ từ website", max_length=250)
+    noidung: str = Field(default="", max_length=10_000)
+    linhvuc: list[str] = Field(default_factory=list, max_length=16)
+    captcha_token: str = Field(default="", max_length=4096)
+
+
+class RegistrationRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    website: str = Field(default="", max_length=250)
+    donvi: str = Field(min_length=1, max_length=250)
+    daidien: str = Field(min_length=1, max_length=250)
+    chucvu: str = Field(default="", max_length=250)
+    diachi: str = Field(default="", max_length=500)
+    dienthoai: str = Field(min_length=8, max_length=20, pattern=r"^[0-9+().\s-]{8,20}$")
+    email: str = Field(default="", max_length=250)
+    soluong_hocsinh: str = Field(default="", max_length=20)
+    soluong_canbo: str = Field(default="", max_length=20)
+    soluong_camera: str = Field(default="", max_length=20)
+    soluong_coso: str = Field(default="", max_length=20)
+    dichvu: list[str] = Field(default_factory=list, max_length=16)
+    dichvu_khac: str = Field(default="", max_length=250)
+    hinhthuc: list[str] = Field(default_factory=list, max_length=16)
+    ghichu: str = Field(default="", max_length=2000)
+
+    @field_validator("email")
+    @classmethod
+    def validate_optional_email(cls, value: str) -> str:
+        if value and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
+            raise ValueError("Email không hợp lệ")
+        return value
+
+    @field_validator("soluong_hocsinh", "soluong_canbo", "soluong_camera", "soluong_coso")
+    @classmethod
+    def validate_optional_count(cls, value: str) -> str:
+        if value and not value.isdigit():
+            raise ValueError("Số lượng phải là số nguyên không âm")
+        return value
+
+
+class TrainingRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    website: str = Field(default="", max_length=250)
+    donvi: str = Field(min_length=1, max_length=250)
+    daidien: str = Field(min_length=1, max_length=250)
+    chucvu: str = Field(min_length=1, max_length=250)
+    diachi: str = Field(default="", max_length=500)
+    dienthoai: str = Field(min_length=8, max_length=20, pattern=r"^[0-9+().\s-]{8,20}$")
+    soluong_hocsinh: str = Field(min_length=1, max_length=20)
+    soluong_canbo: str = Field(min_length=1, max_length=20)
+    dichvu: list[str] = Field(default_factory=list, max_length=16)
+    thoigian_taphuan: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    ghichu: str = Field(default="", max_length=2000)
+
+    @field_validator("soluong_hocsinh", "soluong_canbo")
+    @classmethod
+    def validate_count(cls, value: str) -> str:
+        if not value.isdigit():
+            raise ValueError("Số lượng phải là số nguyên không âm")
+        return value
+
+    @field_validator("thoigian_taphuan")
+    @classmethod
+    def validate_training_date(cls, value: str) -> str:
+        date.fromisoformat(value)
+        return value
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    return {"service": "titkul-public-site-api", "status": "ok", "database_configured": database_configured()}
+
+
+@app.get("/api/public/home")
+def home(view: str = Query(default="landing", pattern="^(landing|current)$"), lang: str = Query(default="vi", pattern="^(vi|en)$")) -> dict[str, Any]:
+    title = localized_column("tenvi", "tenen", lang)
+    summary = localized_column("motavi", "motaen", lang)
+    with connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                f"SELECT {product_select(lang)} FROM {table('product')} WHERE type=%s AND hienthi>0 AND noibat>0 ORDER BY stt, id DESC LIMIT 0, 12",
+                ("san-pham",),
+            )
+            products = [{key: json_value(value) for key, value in row.items()} for row in cursor.fetchall()]
+            news_types = ("tin-tuc", "dich-vu", "huong-dan", "tinh-nang", "case-study")
+            placeholders = ",".join(["%s"] * len(news_types))
+            cursor.execute(
+                f"SELECT id, type, {title} AS title, tenkhongdauvi AS slug_vi, {summary} AS summary, photo, ngaytao AS created_at, noibat AS featured FROM {table('news')} WHERE type IN ({placeholders}) AND hienthi>0 AND noibat>0 ORDER BY stt, id DESC LIMIT 0, 24",
+                news_types,
+            )
+            articles = [{key: json_value(value) for key, value in row.items()} for row in cursor.fetchall()]
+    normalize_image_rows(products, "product", PUBLIC_PRODUCT_IMAGE_FALLBACK)
+    normalize_image_rows(articles, "news", PUBLIC_NEWS_IMAGE_FALLBACK)
+    return {"view": view, "lang": lang, "products": products, "articles": articles}
+
+
+@app.get("/api/public/products")
+def list_products(lang: str = Query(default="vi", pattern="^(vi|en)$"), page: int = Query(default=1, ge=1), limit: int = Query(default=12, ge=1, le=60)) -> dict[str, Any]:
+    select = product_select(lang)
+    offset = (page - 1) * limit
+    with connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(f"SELECT COUNT(*) AS total FROM {table('product')} WHERE type=%s AND hienthi>0", ("san-pham",))
+            total = int(cursor.fetchone()["total"])
+            cursor.execute(f"SELECT {select} FROM {table('product')} WHERE type=%s AND hienthi>0 ORDER BY stt, id DESC LIMIT %s OFFSET %s", ("san-pham", limit, offset))
+            items = [{key: json_value(value) for key, value in row.items()} for row in cursor.fetchall()]
+    normalize_image_rows(items, "product", PUBLIC_PRODUCT_IMAGE_FALLBACK)
+    return {"items": items, "page": page, "limit": limit, "total": total}
+
+
+@app.get("/api/public/products/by-slug/{slug}")
+def get_product(slug: str, lang: str = Query(default="vi", pattern="^(vi|en)$")) -> dict[str, Any]:
+    select = product_select(lang)
+    slug_column = localized_column("tenkhongdauvi", "tenkhongdauen", lang)
+    product = one(f"SELECT {select} FROM {table('product')} WHERE {slug_column}=%s AND type=%s AND hienthi>0 LIMIT 1", (slug, "san-pham"))
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found")
+    product["photo"] = public_image_path(product.get("photo"), "product", PUBLIC_PRODUCT_MEDIA_FALLBACK)
+    gallery_title = localized_column("tenvi", "tenen", lang)
+    images = rows(f"SELECT photo, {gallery_title} AS title, link_video, taptin FROM {table('gallery')} WHERE id_photo=%s AND com='product' AND type='san-pham' AND kind='man' AND val='san-pham' AND hienthi>0 ORDER BY stt, id DESC", (product["id"],))
+    videos = rows(f"SELECT {gallery_title} AS title, link_video FROM {table('gallery')} WHERE id_photo=%s AND com='product' AND type='san-pham' AND kind='man' AND val='video' AND hienthi>0 ORDER BY stt, id DESC", (product["id"],))
+    photo_title = localized_column("tenvi", "tenen", lang)
+    photo_summary = localized_column("motavi", "motaen", lang)
+    capabilities = rows(f"SELECT id, {photo_title} AS title, {photo_summary} AS description, photo FROM {table('photo')} WHERE type='chuc-nang' AND link=%s AND act<>'photo_static' AND hienthi>0 ORDER BY stt, id DESC", (product["slug_vi"],))
+    highlights = rows(f"SELECT id, {photo_title} AS title, photo FROM {table('photo')} WHERE type='tinh-nang-sp' AND link=%s AND act<>'photo_static' AND hienthi>0 ORDER BY stt, id DESC", (product["slug_vi"],))
+    benefits = rows(f"SELECT id, {photo_title} AS title, {photo_summary} AS description, photo FROM {table('photo')} WHERE type='loi-ich' AND link=%s AND act<>'photo_static' AND hienthi>0 ORDER BY stt, id DESC", (product["slug_vi"],))
+    guide_list = one(f"SELECT id FROM {table('news_list')} WHERE tenkhongdauvi=%s AND type='huong-dan' AND hienthi>0 LIMIT 1", (f"hdsd-{product['slug_vi']}",))
+    guides = []
+    if guide_list:
+        guides = rows(f"SELECT id, {photo_title} AS title, tenkhongdauvi AS slug_vi, photo FROM {table('news')} WHERE id_list=%s AND type='huong-dan' AND hienthi>0 ORDER BY stt, id DESC", (guide_list["id"],))
+    normalize_image_rows(images, "product", PUBLIC_PRODUCT_MEDIA_FALLBACK)
+    normalize_image_rows(capabilities, "photo", "")
+    normalize_image_rows(highlights, "photo", "")
+    normalize_image_rows(benefits, "photo", "")
+    normalize_image_rows(guides, "news", PUBLIC_NEWS_IMAGE_FALLBACK)
+    return {
+        "item": product,
+        "gallery": images,
+        "videos": videos,
+        "detail_content": {
+            "capabilities": capabilities,
+            "highlights": highlights,
+            "benefits": benefits,
+            "guides": guides,
+        },
+    }
+
+
+@app.get("/api/public/articles")
+def list_articles(type: str = Query(min_length=2, max_length=40), lang: str = Query(default="vi", pattern="^(vi|en)$"), page: int = Query(default=1, ge=1), limit: int = Query(default=6, ge=1, le=60)) -> dict[str, Any]:
+    if type not in {"tin-tuc", "du-an", "dich-vu", "tinh-nang", "huong-dan", "case-study"}:
+        raise HTTPException(status_code=404, detail="Article collection not found")
+    select = article_select(lang)
+    offset = (page - 1) * limit
+    floor_clause = " AND id >= 678" if type == "case-study" else ""
+    with connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(f"SELECT COUNT(*) AS total FROM {table('news')} WHERE type=%s AND hienthi>0{floor_clause}", (type,))
+            total = int(cursor.fetchone()["total"])
+            cursor.execute(f"SELECT {select} FROM {table('news')} WHERE type=%s AND hienthi>0{floor_clause} ORDER BY stt, id DESC LIMIT %s OFFSET %s", (type, limit, offset))
+            items = [{key: json_value(value) for key, value in row.items()} for row in cursor.fetchall()]
+    normalize_image_rows(items, "news", PUBLIC_NEWS_IMAGE_FALLBACK)
+    return {"items": items, "page": page, "limit": limit, "total": total, "type": type}
+
+
+@app.get("/api/public/articles/by-slug/{slug}")
+def get_article(slug: str, type: str = Query(min_length=2, max_length=40), lang: str = Query(default="vi", pattern="^(vi|en)$")) -> dict[str, Any]:
+    if type not in {"tin-tuc", "du-an", "dich-vu", "tinh-nang", "huong-dan", "case-study", "video"}:
+        raise HTTPException(status_code=404, detail="Article collection not found")
+    select = article_select(lang)
+    slug_column = localized_column("tenkhongdauvi", "tenkhongdauen", lang)
+    floor_clause = " AND id >= 678" if type == "case-study" else ""
+    item = one(f"SELECT {select} FROM {table('news')} WHERE {slug_column}=%s AND type=%s AND hienthi>0{floor_clause} LIMIT 1", (slug, type))
+    if item is None:
+        raise HTTPException(status_code=404, detail="Article not found")
+    item["photo"] = public_image_path(item.get("photo"), "news", PUBLIC_NEWS_IMAGE_FALLBACK)
+    gallery_title = localized_column("tenvi", "tenen", lang)
+    gallery = rows(f"SELECT photo, {gallery_title} AS title, link_video, taptin, val FROM {table('gallery')} WHERE id_photo=%s AND com='news' AND type=%s AND kind='man' AND hienthi>0 ORDER BY stt, id DESC", (item["id"], type))
+    videos = rows(f"SELECT photo, {gallery_title} AS title, link_video, taptin, val FROM {table('gallery')} WHERE id_photo=%s AND com='news' AND type=%s AND kind='man' AND val='video' AND hienthi>0 ORDER BY stt, id DESC", (item["id"], type))
+    stats = []
+    quote = None
+    if type == "case-study":
+        stats = rows(f"SELECT {gallery_title} AS title, link_video FROM {table('gallery')} WHERE id_photo=%s AND com='news' AND type='case-study' AND kind='man' AND val='stats' AND hienthi>0 ORDER BY stt, id ASC LIMIT 4", (item["id"],))
+        quote = one(f"SELECT {gallery_title} AS title, link_video FROM {table('gallery')} WHERE id_photo=%s AND com='news' AND type='case-study' AND kind='man' AND val='quote' AND hienthi>0 ORDER BY stt, id ASC LIMIT 1", (item["id"],))
+    related = rows(
+        f"SELECT {select} FROM {table('news')} WHERE id<>%s AND id_list=%s AND type=%s AND hienthi>0{floor_clause} ORDER BY stt, id DESC LIMIT 3",
+        (item["id"], item.get("id_list") or 0, type),
+    )
+    normalize_image_rows(gallery, "news", item["photo"])
+    normalize_image_rows(videos, "news", item["photo"])
+    normalize_image_rows(related, "news", PUBLIC_NEWS_IMAGE_FALLBACK)
+    return {"item": item, "gallery": gallery, "videos": videos, "stats": stats, "quote": quote, "related": related}
+
+
+@app.get("/api/public/pages/{type}")
+def get_static_page(type: str = ApiPath(min_length=2, max_length=40), lang: str = Query(default="vi", pattern="^(vi|en)$")) -> dict[str, Any]:
+    title = localized_column("tenvi", "tenen", lang)
+    summary = localized_column("motavi", "motaen", lang)
+    body = localized_column("noidungvi", "noidungen", lang)
+    allowed = {"gioi-thieu", "van-ban-phap-ly"}
+    if type not in allowed:
+        raise HTTPException(status_code=404, detail="Page not found")
+    item = one(f"SELECT id, type, {title} AS title, {summary} AS summary, {body} AS body, photo, options FROM {table('static')} WHERE type=%s LIMIT 1", (type,))
+    if item is None:
+        raise HTTPException(status_code=404, detail="Page not found")
+    item["photo"] = public_image_path(item.get("photo"), "news", PUBLIC_STATIC_IMAGE_FALLBACK)
+    return {"item": item}
+
+
+@app.get("/api/public/videos")
+def list_videos(lang: str = Query(default="vi", pattern="^(vi|en)$"), page: int = Query(default=1, ge=1), limit: int = Query(default=10, ge=1, le=60)) -> dict[str, Any]:
+    offset = (page - 1) * limit
+    video_title = localized_column("tenvi", "tenen", lang)
+    with connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(f"SELECT COUNT(*) AS total FROM {table('news')} WHERE type=%s AND hienthi>0 AND tenvi<>%s", ("video", "Hướng dẫn thanh toán học phí trên Ứng dụng HDSchool"))
+            total = int(cursor.fetchone()["total"]) + 1
+            cursor.execute(f"SELECT id, {video_title} AS title, video, photo FROM {table('news')} WHERE type=%s AND hienthi>0 AND tenvi<>%s ORDER BY stt, id DESC LIMIT %s OFFSET %s", ("video", "Hướng dẫn thanh toán học phí trên Ứng dụng HDSchool", max(limit - 1, 1) if page == 1 else limit, max(offset - 1, 0) if page > 1 else 0))
+            items = [{key: json_value(value) for key, value in row.items()} for row in cursor.fetchall()]
+    normalize_image_rows(items, "news", PUBLIC_VIDEO_IMAGE_FALLBACK)
+    if page == 1:
+        items.insert(0, {"title": "Giới thiệu công ty TitKul", "video": "https://drive.google.com/file/d/1HtgEjqED1LygDM6dpWxcXKCqA0ssngM8/view?usp=sharing", "photo": "/assets/images/titkul/titkul-company-logo.png", "featured": True})
+    return {"items": items, "page": page, "limit": limit, "total": total}
+
+
+@app.get("/api/public/search")
+def search_products(q: str = Query(min_length=1, max_length=120), lang: str = Query(default="vi", pattern="^(vi|en)$"), page: int = Query(default=1, ge=1)) -> dict[str, Any]:
+    title = localized_column("tenvi", "tenen", lang)
+    normalized = f"%{q.strip()}%"
+    offset = (page - 1) * 20
+    select = product_select(lang)
+    with connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(f"SELECT COUNT(*) AS total FROM {table('product')} WHERE ({title} LIKE %s OR tenkhongdauvi LIKE %s OR tenkhongdauen LIKE %s) AND hienthi>0", (normalized, normalized, normalized))
+            total = int(cursor.fetchone()["total"])
+            cursor.execute(f"SELECT {select} FROM {table('product')} WHERE ({title} LIKE %s OR tenkhongdauvi LIKE %s OR tenkhongdauen LIKE %s) AND hienthi>0 ORDER BY stt, id DESC LIMIT 20 OFFSET %s", (normalized, normalized, normalized, offset))
+            items = [{key: json_value(value) for key, value in row.items()} for row in cursor.fetchall()]
+    normalize_image_rows(items, "product", PUBLIC_PRODUCT_IMAGE_FALLBACK)
+    return {"items": items, "page": page, "limit": 20, "total": total, "query": q}
+
+
+@app.get("/api/public/config")
+def public_config() -> dict[str, Any]:
+    setting = one("SELECT hotline, zalo FROM `titkul_public_api_config` LIMIT 1") or {}
+    hotline = str(setting.get("hotline") or "").strip()[:40]
+    zalo = str(setting.get("zalo") or "").strip()[:40]
+    return {
+        "recaptcha_active": os.getenv("PUBLIC_RECAPTCHA_ACTIVE", "false").lower() == "true",
+        "recaptcha_site_key": os.getenv("PUBLIC_RECAPTCHA_SITE_KEY", ""),
+        "hotline": hotline,
+        "zalo": zalo,
+    }
+
+
+def enforce_contact_rate_limit(client_ip: str) -> None:
+    now = time.monotonic()
+    cutoff = now - 900
+    with _contact_attempts_lock:
+        recent = [item for item in _contact_attempts.get(client_ip, []) if item > cutoff]
+        if len(recent) >= 5:
+            raise HTTPException(status_code=429, detail="Please wait before sending another contact request")
+        recent.append(now)
+        _contact_attempts[client_ip] = recent
+
+
+def enforce_registration_rate_limit(client_ip: str) -> None:
+    now = time.monotonic()
+    cutoff = now - 900
+    with _registration_attempts_lock:
+        recent = [item for item in _registration_attempts.get(client_ip, []) if item > cutoff]
+        if len(recent) >= 5:
+            raise HTTPException(status_code=429, detail="Vui lòng chờ trước khi gửi phiếu tiếp theo")
+        recent.append(now)
+        _registration_attempts[client_ip] = recent
+
+
+def _escaped_submission_text(value: str) -> str:
+    return html.escape(value.strip(), quote=True)
+
+
+REGISTRATION_SERVICES = (
+    "Hệ thống điểm danh bằng Camera AI",
+    "Kiểm soát ra vào / an ninh cổng trường",
+    "Quản lý học sinh, hồ sơ học tập",
+    "Quản lý nhân sự, cán bộ - giáo viên",
+    "Cổng thông tin điện tử nhà trường",
+    "Thông báo, liên lạc phụ huynh - nhà trường",
+    "Khác",
+)
+CONSULTATION_METHODS = (
+    "Gọi điện tư vấn",
+    "Gặp trực tiếp / khảo sát tại đơn vị",
+    "Demo trực tuyến",
+    "Gửi báo giá qua email",
+)
+TRAINING_SERVICES = (*REGISTRATION_SERVICES[:-1], "Truy xuất nguồn gốc")
+
+
+def build_registration_newsletter(payload: RegistrationRequest, created_at: int | None = None) -> dict[str, Any]:
+    donvi = _escaped_submission_text(payload.donvi)
+    daidien = _escaped_submission_text(payload.daidien)
+    chucvu = _escaped_submission_text(payload.chucvu)
+    diachi = _escaped_submission_text(payload.diachi)
+    dienthoai = _escaped_submission_text(payload.dienthoai)
+    email = _escaped_submission_text(payload.email)
+    counts = (
+        ("Số lượng học sinh", payload.soluong_hocsinh),
+        ("Số lượng cán bộ, giáo viên", payload.soluong_canbo),
+        ("Số điểm/cổng cần lắp camera", payload.soluong_camera),
+        ("Số cơ sở / chi nhánh", payload.soluong_coso),
+    )
+    services = [_escaped_submission_text(item) for item in payload.dichvu if item in REGISTRATION_SERVICES]
+    other_service = _escaped_submission_text(payload.dichvu_khac)
+    if "Khác" in services:
+        index = services.index("Khác")
+        services[index] = "Khác" + (f": {other_service}" if other_service else "")
+    methods = [_escaped_submission_text(item) for item in payload.hinhthuc if item in CONSULTATION_METHODS]
+
+    content = "[PHIẾU ĐĂNG KÝ QR]\n"
+    if chucvu:
+        content += f"Chức vụ: {chucvu}\n"
+    count_lines = [f"{label}: {_escaped_submission_text(value)}" for label, value in counts if value]
+    if count_lines:
+        content += "\n— QUY MÔ ĐƠN VỊ —\n" + "\n".join(count_lines) + "\n"
+    if services:
+        content += "\n— DỊCH VỤ QUAN TÂM —\n- " + "\n- ".join(services) + "\n"
+    if methods:
+        content += "\n— HÌNH THỨC TƯ VẤN MONG MUỐN —\n- " + "\n- ".join(methods) + "\n"
+    note = _escaped_submission_text(payload.ghichu)
+    if note:
+        content += "\n— GHI CHÚ THÊM —\n" + note + "\n"
+
+    return {
+        "ten": daidien,
+        "dienthoai": dienthoai,
+        "email": email,
+        "diachi": diachi,
+        "chude": donvi,
+        "noidung": content,
+        "type": "dang-ky-tu-van",
+        "ngaytao": created_at or int(datetime.now().timestamp()),
+        "stt": 1,
+        "tinhtrang": 0,
+        "hienthi": 0,
+    }
+
+
+def build_training_newsletter(payload: TrainingRequest, created_at: int | None = None) -> dict[str, Any]:
+    donvi = _escaped_submission_text(payload.donvi)
+    daidien = _escaped_submission_text(payload.daidien)
+    chucvu = _escaped_submission_text(payload.chucvu)
+    diachi = _escaped_submission_text(payload.diachi)
+    dienthoai = _escaped_submission_text(payload.dienthoai)
+    hocsinh = _escaped_submission_text(payload.soluong_hocsinh)
+    canbo = _escaped_submission_text(payload.soluong_canbo)
+    date_text = date.fromisoformat(payload.thoigian_taphuan).strftime("%d/%m/%Y")
+    services = [_escaped_submission_text(item) for item in payload.dichvu if item in TRAINING_SERVICES]
+
+    content = "[PHIẾU ĐĂNG KÝ TẬP HUẤN QR]\n"
+    content += f"Chức vụ: {chucvu}\n"
+    content += "\n— QUY MÔ ĐƠN VỊ —\n"
+    content += f"Số lượng học sinh: {hocsinh}\n"
+    content += f"Số lượng cán bộ, giáo viên: {canbo}\n"
+    if services:
+        content += "\n— DỊCH VỤ QUAN TÂM —\n- " + "\n- ".join(services) + "\n"
+    content += "\n— THỜI GIAN TẬP HUẤN MONG MUỐN —\n" + date_text + "\n"
+    note = _escaped_submission_text(payload.ghichu)
+    if note:
+        content += "\n— GHI CHÚ THÊM —\n" + note + "\n"
+
+    return {
+        "ten": daidien,
+        "dienthoai": dienthoai,
+        "email": "",
+        "diachi": diachi,
+        "chude": donvi,
+        "noidung": content,
+        "type": "dang-ky-tap-huan",
+        "ngaytao": created_at or int(datetime.now().timestamp()),
+        "stt": 1,
+        "tinhtrang": 0,
+        "hienthi": 0,
+    }
+
+
+def insert_public_newsletter(data: dict[str, Any]) -> None:
+    try:
+        with connection() as conn:
+            with conn.cursor() as cursor:
+                columns = ", ".join(f"`{column}`" for column in data)
+                values = ", ".join(["%s"] * len(data))
+                cursor.execute(f"INSERT INTO {table('newsletter')} ({columns}) VALUES ({values})", tuple(data.values()))
+            conn.commit()
+    except HTTPException:
+        raise
+    except pymysql.MySQLError as error:
+        raise HTTPException(status_code=503, detail="Phiếu đăng ký chưa thể được lưu") from error
+
+
+def notify_public_newsletter(data: dict[str, Any], subject: str) -> None:
+    host = os.getenv("PUBLIC_SMTP_HOST", "").strip()
+    recipient = os.getenv("PUBLIC_ADMIN_EMAIL", "").strip()
+    sender = os.getenv("PUBLIC_SMTP_SENDER", "").strip() or os.getenv("PUBLIC_SMTP_USER", "").strip()
+    if not host or not recipient or not sender:
+        return
+
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["From"] = sender
+    message["To"] = recipient
+    if data.get("email"):
+        message["Reply-To"] = data["email"]
+    message.set_content(
+        "Bạn nhận được một phiếu đăng ký mới từ website TITKUL.\n\n"
+        f"Đơn vị: {data.get('chude', '')}\n"
+        f"Người đại diện: {data.get('ten', '')}\n"
+        f"Điện thoại: {data.get('dienthoai', '')}\n"
+        f"Email: {data.get('email', '')}\n"
+        f"Địa chỉ: {data.get('diachi', '')}\n\n"
+        f"{data.get('noidung', '')}"
+    )
+    port = int(os.getenv("PUBLIC_SMTP_PORT", "587"))
+    username = os.getenv("PUBLIC_SMTP_USER", "").strip()
+    password = os.getenv("PUBLIC_SMTP_PASSWORD", "")
+    use_ssl = os.getenv("PUBLIC_SMTP_SSL", "false").lower() == "true"
+    try:
+        if use_ssl:
+            with smtplib.SMTP_SSL(host, port, timeout=8, context=ssl.create_default_context()) as client:
+                if username:
+                    client.login(username, password)
+                client.send_message(message)
+        else:
+            with smtplib.SMTP(host, port, timeout=8) as client:
+                client.ehlo()
+                if os.getenv("PUBLIC_SMTP_STARTTLS", "true").lower() == "true":
+                    client.starttls(context=ssl.create_default_context())
+                    client.ehlo()
+                if username:
+                    client.login(username, password)
+                client.send_message(message)
+    except (OSError, smtplib.SMTPException, ValueError):
+        # The legacy handlers also treat notification mail as best-effort.
+        return
+
+
+@app.post("/api/public/registration", status_code=201)
+def create_registration(payload: RegistrationRequest, request: Request) -> dict[str, Any]:
+    if payload.website:
+        return {"success": True, "message": "Gửi phiếu đăng ký thành công!"}
+    client_ip = request.client.host if request.client else "unknown"
+    enforce_registration_rate_limit(client_ip)
+    data = build_registration_newsletter(payload)
+    insert_public_newsletter(data)
+    notify_public_newsletter(data, "Phiếu đăng ký dịch vụ TITKUL (QR)")
+    return {"success": True, "message": "Gửi phiếu đăng ký thành công! Chúng tôi sẽ liên hệ quý Thầy/Cô trong thời gian sớm nhất."}
+
+
+@app.post("/api/public/training-registration", status_code=201)
+def create_training_registration(payload: TrainingRequest, request: Request) -> dict[str, Any]:
+    if payload.website:
+        return {"success": True, "message": "Gửi phiếu đăng ký tập huấn thành công!"}
+    client_ip = request.client.host if request.client else "unknown"
+    enforce_registration_rate_limit(client_ip)
+    data = build_training_newsletter(payload)
+    insert_public_newsletter(data)
+    notify_public_newsletter(data, "Phiếu đăng ký tập huấn TITKUL (QR)")
+    return {"success": True, "message": "Gửi phiếu đăng ký tập huấn thành công! Chúng tôi sẽ chủ động liên hệ để xác nhận lịch tập huấn."}
+
+
+@app.post("/api/public/contact", status_code=201)
+def create_contact(payload: ContactRequest, request: Request) -> dict[str, Any]:
+    client_ip = request.client.host if request.client else "unknown"
+    enforce_contact_rate_limit(client_ip)
+    captcha_active = os.getenv("PUBLIC_RECAPTCHA_ACTIVE", "false").lower() == "true"
+    if captcha_active:
+        token = payload.captcha_token
+        secret = os.getenv("PUBLIC_RECAPTCHA_SECRET", "")
+        verify_url = os.getenv("PUBLIC_RECAPTCHA_VERIFY_URL", "https://www.google.com/recaptcha/api/siteverify")
+        if not token or not secret or not verify_url.startswith("https://"):
+            raise HTTPException(status_code=400, detail="Captcha verification is unavailable")
+        try:
+            verification = httpx.post(verify_url, data={"secret": secret, "response": token, "remoteip": client_ip}, timeout=5.0)
+            verification.raise_for_status()
+            captcha_result = verification.json()
+        except (httpx.HTTPError, ValueError) as error:
+            raise HTTPException(status_code=503, detail="Captcha verification is unavailable") from error
+        if not captcha_result.get("success"):
+            raise HTTPException(status_code=400, detail="Captcha verification failed")
+    data = {
+        "ten": payload.ten,
+        "diachi": payload.diachi,
+        "dienthoai": payload.dienthoai,
+        "email": payload.email,
+        "tieude": payload.tieude,
+        "noidung": payload.noidung,
+        "linhvuc": ", ".join(payload.linhvuc),
+        "ngaytao": int(datetime.now().timestamp()),
+        "type": "contact",
+        "stt": 1,
+    }
+    try:
+        with connection() as conn:
+            with conn.cursor() as cursor:
+                columns = ", ".join(f"`{column}`" for column in data)
+                values = ", ".join(["%s"] * len(data))
+                cursor.execute(f"INSERT INTO {table('contact')} ({columns}) VALUES ({values})", tuple(data.values()))
+            conn.commit()
+    except HTTPException:
+        raise
+    except pymysql.MySQLError as error:
+        raise HTTPException(status_code=503, detail="Contact request could not be stored") from error
+    return {"success": True}

@@ -1,0 +1,74 @@
+.tk-floatbtn {
+  position: fixed;
+  right: 18px;
+  bottom: 86px;
+  z-index: 998;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tk-floatbtn .tk-float {
+  position: relative;
+  display: flex;
+  width: 52px;
+  height: 52px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  color: #fff;
+  text-decoration: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .25);
+}
+
+.tk-floatbtn .tk-float .fas {
+  font-size: 24px;
+  line-height: 1;
+}
+
+.tk-floatbtn .tk-float-phone {
+  background: #f7941e;
+  animation: tk-contact-pulse 1.6s infinite;
+}
+
+.tk-floatbtn .tk-float-zalo {
+  background: #0068ff;
+}
+
+.tk-floatbtn .tk-float-label {
+  position: absolute;
+  right: 60px;
+  white-space: nowrap;
+  padding: 5px 10px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, .78);
+  color: #fff;
+  font-size: 13px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .2s;
+}
+
+.tk-floatbtn .tk-float:hover .tk-float-label,
+.tk-floatbtn .tk-float:focus-visible .tk-float-label {
+  opacity: 1;
+}
+
+.tk-floatbtn .tk-float:focus-visible {
+  outline: 3px solid #93c5fd;
+  outline-offset: 4px;
+}
+
+@keyframes tk-contact-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(247, 148, 30, .6); }
+  70% { box-shadow: 0 0 0 14px rgba(247, 148, 30, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(247, 148, 30, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tk-floatbtn .tk-float-phone { animation: none; }
+}
+
+@media (max-width: 767px) {
+  .tk-floatbtn { display: none; }
+}
