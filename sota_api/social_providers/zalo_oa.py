@@ -39,7 +39,7 @@ ZALO_ARTICLE_REMOVE_URL = "https://openapi.zalo.me/v2.0/article/remove"
 ZALO_VIDEO_PREPARE_URL = "https://openapi.zalo.me/v2.0/article/upload_video/preparevideo"
 ZALO_VIDEO_VERIFY_URL = "https://openapi.zalo.me/v2.0/article/upload_video/verify"
 
-ZALO_TOKEN_ERROR_CODES = frozenset({-216, -217, -124})
+ZALO_TOKEN_ERROR_CODES = frozenset({-216, -217, -124, -220, -224})
 # Zalo documents -201 as an invalid request field, so keep it in the normal
 # publish-failure path instead of presenting it as a missing-permission error.
 ZALO_PERMISSION_ERROR_CODES = frozenset({-204, -213, -230})
@@ -176,8 +176,18 @@ class ZaloOAProvider:
             )
         return app_id, app_secret
 
-    def _check_zalo_token_error(self, err_code: int) -> None:
-        if err_code in ZALO_TOKEN_ERROR_CODES:
+    def _check_zalo_token_error(self, err_code: int, raw_message: Any = None) -> None:
+        msg_low = str(raw_message or "").strip().lower()
+        is_token_msg = err_code != 0 and any(
+            phrase in msg_low
+            for phrase in (
+                "access_token is expired",
+                "access token is expired",
+                "invalid access_token",
+                "invalid access token",
+            )
+        )
+        if err_code in ZALO_TOKEN_ERROR_CODES or is_token_msg:
             raise SocialAPIError(
                 status_code=401,
                 code="zalo_token_expired",
@@ -731,7 +741,7 @@ class ZaloOAProvider:
                 error_message="Zalo OA tạm thời quá tải khi tải tệp video lên.",
             )
         err = _parse_zalo_error_code(resp.data, status_code=resp.status_code)
-        self._check_zalo_token_error(err)
+        self._check_zalo_token_error(err, resp.data.get("message"))
         if err in ZALO_PERMISSION_ERROR_CODES:
             return PublishResult(
                 status="unsupported",
@@ -793,7 +803,7 @@ class ZaloOAProvider:
                 error_message="Zalo OA tạm thời quá tải khi tạo bài viết video.",
             )
         err = _parse_zalo_error_code(resp.data, status_code=resp.status_code)
-        self._check_zalo_token_error(err)
+        self._check_zalo_token_error(err, resp.data.get("message"))
         if err in ZALO_PERMISSION_ERROR_CODES:
             return PublishResult(
                 status="unsupported",
@@ -854,7 +864,7 @@ class ZaloOAProvider:
                 retry_after_seconds=resp.retry_after_seconds,
             )
         err = _parse_zalo_error_code(resp.data, status_code=resp.status_code)
-        self._check_zalo_token_error(err)
+        self._check_zalo_token_error(err, resp.data.get("message"))
         data = resp.data.get("data") if isinstance(resp.data.get("data"), dict) else {}
         vid_status = data.get("status")
         video_id = str(data.get("video_id") or "").strip()
@@ -1053,7 +1063,7 @@ class ZaloOAProvider:
                 error_message="Zalo OA tạm thời quá tải hoặc lỗi máy chủ.",
             )
         err = _parse_zalo_error_code(resp.data, status_code=resp.status_code)
-        self._check_zalo_token_error(err)
+        self._check_zalo_token_error(err, resp.data.get("message"))
         if err in ZALO_PERMISSION_ERROR_CODES:
             return PublishResult(
                 status="unsupported",
@@ -1127,7 +1137,7 @@ class ZaloOAProvider:
         msg_low = raw_msg.lower()
 
         if not tolerate_errors:
-            self._check_zalo_token_error(err)
+            self._check_zalo_token_error(err, raw_msg)
             if detail_resp.status_code == 429 or detail_resp.status_code >= 500:
                 raise SocialAPIError(
                     status_code=502,
@@ -1321,7 +1331,7 @@ class ZaloOAProvider:
                 platform=self.platform,
             )
         clean_offset = max(0, min(10000, int(offset)))
-        clean_limit = max(1, min(50, int(limit)))
+        clean_limit = max(1, min(10, int(limit)))
         query = urllib.parse.urlencode({"offset": clean_offset, "limit": clean_limit, "type": clean_type})
 
         resp = safe_provider_json_request(
@@ -1340,7 +1350,7 @@ class ZaloOAProvider:
                 platform=self.platform,
             )
         err = _parse_zalo_error_code(resp.data, status_code=resp.status_code)
-        self._check_zalo_token_error(err)
+        self._check_zalo_token_error(err, resp.data.get("message"))
         if err in ZALO_PERMISSION_ERROR_CODES:
             raise SocialAPIError(
                 status_code=409,
@@ -1402,6 +1412,101 @@ class ZaloOAProvider:
             "items": items,
         }
 
+    def get_activity_metrics(self, account: SocialAccount, *, limit: int = 200) -> dict[str, Any]:
+        if account.access_token is None:
+            raise SocialAPIError(409, "token_missing", "Thiếu access token Zalo OA.", platform=self.platform)
+        token_val = account.access_token.get_secret_value()
+
+        oa_resp = safe_provider_json_request(
+            ZALO_OA_INFO_URL,
+            method="GET",
+            headers={"access_token": token_val},
+            allowed_hosts=ZALO_ALLOWED_HOSTS,
+            platform=self.platform,
+        )
+        oa_err = _parse_zalo_error_code(oa_resp.data, status_code=oa_resp.status_code)
+        self._check_zalo_token_error(oa_err, oa_resp.data.get("message"))
+        oa_data = oa_resp.data.get("data") if (oa_err == 0 and isinstance(oa_resp.data.get("data"), dict)) else {}
+
+        followers_count = 0
+        raw_followers = oa_data.get("num_follower")
+        if raw_followers is not None:
+            try:
+                followers_count = max(0, int(raw_followers))
+            except (TypeError, ValueError):
+                followers_count = 0
+
+        posts_out: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        target_normal = max(1, min(250, int(limit)))
+        target_video = max(10, min(60, int(limit) // 3))
+        for art_type, max_items in (("normal", target_normal), ("video", target_video)):
+            fetched_for_type = 0
+            offset = 0
+            while fetched_for_type < max_items:
+                # Zalo OpenAPI v2.0 /article/getslice enforces limit <= 10 per page!
+                page_limit = min(10, max_items - fetched_for_type)
+                try:
+                    slice_res = self.list_posts(
+                        account,
+                        offset=offset,
+                        limit=page_limit,
+                        article_type=art_type,
+                    )
+                except SocialAPIError as exc:
+                    if exc.code == "zalo_token_expired":
+                        raise
+                    break
+                page_items = slice_res.get("items") or []
+                if not page_items:
+                    break
+                for it in page_items:
+                    ext_id = str(it.get("id") or "").strip()
+                    if not ext_id or ext_id in seen_ids:
+                        continue
+                    seen_ids.add(ext_id)
+                    views_val = max(0, int(it.get("total_view") or 0))
+                    shares_val = max(0, int(it.get("total_share") or 0))
+                    posts_out.append(
+                        {
+                            "external_post_id": ext_id,
+                            "post_type": art_type,
+                            "status": it.get("status") or "show",
+                            "title": it.get("title") or f"Bài viết Zalo OA #{ext_id}",
+                            "thumb_url": it.get("thumb"),
+                            "external_url": it.get("external_url"),
+                            "raw_created_at": it.get("create_date"),
+                            "views": views_val,
+                            "reactions": 0,
+                            "comments": 0,
+                            "shares": shares_val,
+                            "reactions_breakdown": {
+                                "like": 0,
+                                "love": 0,
+                                "haha": 0,
+                                "wow": 0,
+                                "sad": 0,
+                                "angry": 0,
+                            },
+                        }
+                    )
+                fetched_for_type += len(page_items)
+                offset += len(page_items)
+                total_avail = int(slice_res.get("total") or 0)
+                if len(page_items) < page_limit or (total_avail > 0 and offset >= total_avail):
+                    break
+
+        return {
+            "followers_count": followers_count,
+            "likes_or_fans_count": followers_count,
+            "talking_about_count": 0,
+            "is_verified": bool(oa_data.get("is_verified")),
+            "posts": posts_out,
+            "notes": [
+                "Zalo OpenAPI v2.0 cung cấp số người quan tâm OA (num_follower), Lượt xem (total_view) và Lượt chia sẻ (total_share) cho từng bài viết & video; API bài viết không trả trường thả cảm xúc.",
+            ],
+        }
+
     def poll_status(self, account: SocialAccount, provider_id: str) -> PublishResult:
         if account.access_token is None:
             raise SocialAPIError(409, "token_missing", "Thiếu access token Zalo OA.", platform=self.platform)
@@ -1421,7 +1526,7 @@ class ZaloOAProvider:
                 retry_after_seconds=resp.retry_after_seconds,
             )
         err = _parse_zalo_error_code(resp.data, status_code=resp.status_code)
-        self._check_zalo_token_error(err)
+        self._check_zalo_token_error(err, resp.data.get("message"))
 
         data = resp.data.get("data") if isinstance(resp.data.get("data"), dict) else {}
         article_id = str(data.get("id") or "").strip()
@@ -1495,7 +1600,7 @@ class ZaloOAProvider:
                 retryable=True,
             )
         err = _parse_zalo_error_code(resp.data, status_code=resp.status_code)
-        self._check_zalo_token_error(err)
+        self._check_zalo_token_error(err, resp.data.get("message"))
         if err == 0:
             return ActionResult(status="succeeded", code="updated", message="Đã cập nhật bài viết Zalo OA.")
         if err in ZALO_PERMISSION_ERROR_CODES:
@@ -1531,7 +1636,7 @@ class ZaloOAProvider:
                 retryable=True,
             )
         err = _parse_zalo_error_code(resp.data, status_code=resp.status_code)
-        self._check_zalo_token_error(err)
+        self._check_zalo_token_error(err, resp.data.get("message"))
         if err == 0:
             return ActionResult(status="succeeded", code="deleted", message="Đã xóa bài viết Zalo OA.")
         if err in ZALO_PERMISSION_ERROR_CODES:

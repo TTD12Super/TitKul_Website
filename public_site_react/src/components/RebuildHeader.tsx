@@ -4,6 +4,7 @@ import { useState } from "react";
 
 const links = [
   ["Trang chủ", "/trang-chu"],
+  ["Giới thiệu", "/trang-chu#ve-titkul"],
   ["Sản phẩm", "/san-pham"],
   ["Câu chuyện", "/case-study"],
   ["Tin tức", "/tin-tuc"],
@@ -18,7 +19,7 @@ export function RebuildHeader({ compact = false }: { compact?: boolean }) {
       <div id="scrollBar" className="h-[2.5px] w-0 bg-gradient-to-r from-tk-blue via-sky-400 to-tk-red transition-all duration-75" aria-hidden="true" />
       <div className="site-header__top border-b border-slate-100 text-[11px] tracking-wider text-tk-muted">
         <div className="site-container site-header__top-inner max-w-7xl mx-auto px-6 h-8 flex items-center justify-between">
-          <span className="flex items-center gap-2"><span className="inline-block h-1.5 w-1.5 rounded-full bg-tk-red" aria-hidden="true" />Phần mềm · AI · AIoT Chuyển đổi số giáo dục</span>
+          <span className="flex items-center gap-2"><span className="inline-block h-1.5 w-1.5 rounded-full bg-tk-red" aria-hidden="true" />Phần mềm ứng dụng AI · Quản lý trường học thông minh &amp; Chuyển đổi số</span>
           <div className="site-header__top-contact flex items-center gap-5">
             <a href="mailto:kinhdoanh@titkul.com" className="hover:text-tk-blue transition">kinhdoanh@titkul.com</a>
             <a href="tel:0942429989" className="font-bold text-tk-navy hover:text-tk-red transition">Hotline: 094.242.9989</a>

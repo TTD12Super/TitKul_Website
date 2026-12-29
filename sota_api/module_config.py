@@ -1536,6 +1536,13 @@ def _build_sidebar(runtime_flags: dict[str, Any]) -> list[dict[str, Any]]:
                 },
             ],
         })
+        sidebar.append({
+            "key": "social_monitor",
+            "label": "Giám sát hoạt động MXH",
+            "kind": "link",
+            "module": "social_monitor",
+            "api": "/api/admin/social/activity-monitor",
+        })
 
     # 11. SEO Pages
     seopage_children = [

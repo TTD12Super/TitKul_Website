@@ -61,8 +61,8 @@ function LandingHero() {
       <div className="tk-home-hero__inner">
         <div className="tk-home-hero__copy">
           <h1 id="tk-home-hero-title">Kiến tạo giải pháp số<span>cho giáo dục hiện đại</span></h1>
-          <p className="tk-home-hero__description">Công ty Cổ phần Titkul là doanh nghiệp công nghệ tại TP. Hồ Chí Minh (thành lập năm 2020), chuyên về phần mềm, AI và AIoT phục vụ chuyển đổi số cho giáo dục và doanh nghiệp.</p>
-          <p className="tk-home-hero__support"><span aria-hidden="true">✓</span>Giải pháp quản lý trường học từ mầm non đến THPT</p>
+          <p className="tk-home-hero__description">Công ty Cổ Phần Titkul được thành lập năm 2020, chuyên về nghiên cứu &amp; sản xuất phần mềm ứng dụng trí tuệ nhân tạo phục vụ chuyển đổi số cho cơ quan, ban ngành và hệ thống quản lý trường học thông minh kết nối CSDL dùng chung của Sở GD &amp; ĐT Tp.HCM.</p>
+          <p className="tk-home-hero__support"><span aria-hidden="true">✓</span>Quản lý trường học thông minh từ Mầm Non, Tiểu học đến THPT</p>
         </div>
         <div className="tk-home-hero__visual">
           <div className="tk-home-dashboard-frame"><div className="tk-home-dashboard-bar" aria-hidden="true"><span className="tk-home-dashboard-dots"><i /><i /><i /></span></div>

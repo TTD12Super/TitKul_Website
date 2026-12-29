@@ -1399,3 +1399,104 @@ class TikTokProvider:
             "total": len(items),
             "items": items,
         }
+
+    def get_activity_metrics(self, account: SocialAccount, *, limit: int = 200) -> dict[str, Any]:
+        if account.access_token is None:
+            raise SocialAPIError(409, "token_missing", "Thiếu access token TikTok.", platform=self.platform)
+        token_val = account.access_token.get_secret_value()
+        auth_hdrs = {"Authorization": f"Bearer {token_val}"}
+        scopes = set(account.granted_scopes or ())
+        notes: list[str] = []
+
+        followers = 0
+        total_likes = 0
+        if "user.info.stats" in scopes:
+            u_resp = safe_provider_json_request(
+                f"{TIKTOK_API_BASE_URL}/v2/user/info/?fields=open_id,display_name,follower_count,likes_count,video_count",
+                method="GET",
+                headers=auth_hdrs,
+                allowed_hosts=TIKTOK_ALLOWED_HOSTS,
+                platform=self.platform,
+            )
+            u_err = str((u_resp.data.get("error") or {}).get("code") or "ok").strip()
+            self._check_tiktok_token_error(u_resp.status_code, u_err)
+            u_obj = ((u_resp.data.get("data") or {}).get("user") or {}) if isinstance(u_resp.data.get("data"), dict) else {}
+            try:
+                followers = max(0, int(u_obj.get("follower_count") or 0))
+                total_likes = max(0, int(u_obj.get("likes_count") or 0))
+            except (TypeError, ValueError):
+                pass
+        else:
+            notes.append("Cấp thêm quyền user.info.stats trên TikTok Developer Portal để đọc số Follower và tổng Tim kênh.")
+
+        posts_out: list[dict[str, Any]] = []
+        if "video.list" in scopes:
+            target_limit = max(1, min(200, int(limit)))
+            fields = "id,title,video_description,create_time,cover_image_url,share_url,view_count,like_count,comment_count,share_count"
+            cursor_val: Any = None
+            seen_vids: set[str] = set()
+            while len(posts_out) < target_limit:
+                page_size = min(20, target_limit - len(posts_out))
+                req_body: dict[str, Any] = {"max_count": page_size}
+                if cursor_val is not None:
+                    req_body["cursor"] = cursor_val
+                v_resp = safe_provider_json_request(
+                    f"{TIKTOK_API_BASE_URL}/v2/video/list/?fields={fields}",
+                    method="POST",
+                    headers=auth_hdrs,
+                    json_body=req_body,
+                    allowed_hosts=TIKTOK_ALLOWED_HOSTS,
+                    platform=self.platform,
+                )
+                v_err = str((v_resp.data.get("error") or {}).get("code") or "ok").strip()
+                self._check_tiktok_token_error(v_resp.status_code, v_err)
+                v_data = v_resp.data.get("data") if isinstance(v_resp.data.get("data"), dict) else {}
+                v_list = (v_data.get("videos") or []) if isinstance(v_data.get("videos"), list) else []
+                if not v_list:
+                    break
+                for v in v_list:
+                    if not isinstance(v, dict) or not v.get("id"):
+                        continue
+                    vid = str(v["id"]).strip()
+                    if not vid or vid in seen_vids:
+                        continue
+                    seen_vids.add(vid)
+                    likes_cnt = max(0, int(v.get("like_count") or 0))
+                    posts_out.append(
+                        {
+                            "external_post_id": vid,
+                            "post_type": "video",
+                            "status": "published",
+                            "title": redact_sensitive_text(v.get("title") or v.get("video_description") or "", 180) or f"Video TikTok #{vid[-6:]}",
+                            "thumb_url": str(v.get("cover_image_url") or "").strip()[:580] or None,
+                            "external_url": str(v.get("share_url") or "").strip()[:580] or None,
+                            "raw_created_at": v.get("create_time"),
+                            "views": max(0, int(v.get("view_count") or 0)),
+                            "reactions": likes_cnt,
+                            "comments": max(0, int(v.get("comment_count") or 0)),
+                            "shares": max(0, int(v.get("share_count") or 0)),
+                            "reactions_breakdown": {
+                                "like": likes_cnt,
+                                "love": 0,
+                                "haha": 0,
+                                "wow": 0,
+                                "sad": 0,
+                                "angry": 0,
+                            },
+                        }
+                    )
+                    if len(posts_out) >= target_limit:
+                        break
+                if not v_data.get("has_more") or v_data.get("cursor") is None or v_data.get("cursor") == cursor_val:
+                    break
+                cursor_val = v_data.get("cursor")
+        else:
+            notes.append("Cấp thêm quyền video.list trên TikTok Developer Portal để đọc Lượt xem, Tim, Bình luận và Chia sẻ từng video.")
+
+        return {
+            "followers_count": followers,
+            "likes_or_fans_count": total_likes,
+            "talking_about_count": 0,
+            "posts": posts_out,
+            "notes": notes or ["Lấy số liệu trực tiếp qua TikTok Display API v2."],
+        }

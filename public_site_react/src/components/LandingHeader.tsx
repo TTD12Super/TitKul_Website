@@ -19,7 +19,7 @@ export function LandingHeader() {
     <header className="tk-home-header">
       <div className="tk-home-header__top">
         <div className="tk-home-header__top-inner">
-          <span className="tk-home-header__top-note">Phần mềm · AI · AIoT Chuyển đổi số giáo dục</span>
+          <span className="tk-home-header__top-note">Phần mềm ứng dụng AI · Quản lý trường học thông minh &amp; Chuyển đổi số</span>
           <div className="tk-home-header__top-contact">
             <a href="mailto:kinhdoanh@titkul.com">kinhdoanh@titkul.com</a>
             <a href="tel:0942429989">Hotline: 094.242.9989</a>

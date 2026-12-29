@@ -10,7 +10,7 @@ export const metadata: Metadata = {
     default: "TITKUL | Giải pháp chuyển đổi số giáo dục",
     template: "%s | TITKUL",
   },
-  description: "Công ty Cổ phần TITKUL phát triển phần mềm, AI và AIoT phục vụ chuyển đổi số giáo dục.",
+  description: "Công ty Cổ Phần Titkul chuyên nghiên cứu & sản xuất phần mềm ứng dụng trí tuệ nhân tạo, chuyển đổi số cho cơ quan, ban ngành, doanh nghiệp và hệ thống quản lý trường học thông minh kết nối CSDL dùng chung của Sở GD & ĐT Tp.HCM.",
 };
 
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

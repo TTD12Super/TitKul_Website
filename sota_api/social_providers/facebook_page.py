@@ -1006,6 +1006,228 @@ class FacebookPageProvider:
             "items": items,
         }
 
+    def get_activity_metrics(self, account: SocialAccount, *, limit: int = 200) -> dict[str, Any]:
+        if account.access_token is None:
+            raise SocialAPIError(409, "token_missing", "Thiếu Page Access Token.", platform=self.platform)
+        if "pages_read_engagement" not in account.granted_scopes:
+            raise SocialAPIError(
+                status_code=409,
+                code="permission_missing",
+                message="Facebook Fanpage cần quyền pages_read_engagement để đọc số liệu tương tác và cảm xúc.",
+                retryable=False,
+                platform=self.platform,
+            )
+        page_id = account.external_account_id
+        if not META_ID_RE.fullmatch(page_id):
+            raise SocialAPIError(422, "invalid_page_id", "Page ID không hợp lệ.", platform=self.platform)
+
+        token_val = account.access_token.get_secret_value()
+        auth_hdrs = {"Authorization": f"Bearer {token_val}"}
+
+        # 1. Page overview metrics
+        page_resp = safe_provider_json_request(
+            self._graph_url(
+                f"/{page_id}",
+                query={"fields": "id,name,followers_count,fan_count,talking_about_count,link"},
+                token_value=token_val,
+            ),
+            method="GET",
+            headers=auth_hdrs,
+            allowed_hosts=META_ALLOWED_HOSTS,
+            platform=self.platform,
+        )
+        if page_resp.status_code >= 400 or isinstance(page_resp.data.get("error"), dict):
+            self._check_graph_auth_or_transient_error(
+                page_resp,
+                default_code="meta_page_overview_failed",
+                default_message="Không đọc được chỉ số tổng quan của Facebook Fanpage.",
+            )
+        followers = max(0, int(page_resp.data.get("followers_count") or 0))
+        fans = max(0, int(page_resp.data.get("fan_count") or followers))
+        talking_about = max(0, int(page_resp.data.get("talking_about_count") or 0))
+
+        # 2. Optional video views lookup (graceful fallback if endpoint or fields restricted)
+        video_views_by_id: dict[str, int] = {}
+        video_views_by_url: dict[str, int] = {}
+        try:
+            vid_resp = safe_provider_json_request(
+                self._graph_url(
+                    f"/{page_id}/videos",
+                    query={"fields": "id,permalink_url,views", "limit": "50"},
+                    token_value=token_val,
+                ),
+                method="GET",
+                headers=auth_hdrs,
+                allowed_hosts=META_ALLOWED_HOSTS,
+                platform=self.platform,
+            )
+            if vid_resp.status_code < 400 and isinstance(vid_resp.data.get("data"), list):
+                for v_entry in vid_resp.data["data"]:
+                    if not isinstance(v_entry, dict):
+                        continue
+                    v_id = str(v_entry.get("id") or "").strip()
+                    v_views = max(0, int(v_entry.get("views") or 0))
+                    v_perm = str(v_entry.get("permalink_url") or "").strip()
+                    if v_id:
+                        video_views_by_id[v_id] = v_views
+                    if v_perm:
+                        video_views_by_url[v_perm.rstrip("/")] = v_views
+        except SocialAPIError:
+            pass
+
+        # 3. Published posts with cursor pagination + full 6-emotion reaction breakdown
+        clean_limit = max(1, min(250, int(limit)))
+        rich_fields = (
+            "id,message,created_time,permalink_url,full_picture,is_published,shares,"
+            "comments.limit(0).summary(1),reactions.limit(0).summary(1),"
+            "reactions.type(LIKE).limit(0).summary(1).as(rx_like),"
+            "reactions.type(LOVE).limit(0).summary(1).as(rx_love),"
+            "reactions.type(HAHA).limit(0).summary(1).as(rx_haha),"
+            "reactions.type(WOW).limit(0).summary(1).as(rx_wow),"
+            "reactions.type(SAD).limit(0).summary(1).as(rx_sad),"
+            "reactions.type(ANGRY).limit(0).summary(1).as(rx_angry)"
+        )
+        basic_fields = (
+            "id,message,created_time,permalink_url,full_picture,is_published,shares,"
+            "comments.limit(0).summary(1),reactions.limit(0).summary(1)"
+        )
+        active_fields = rich_fields
+        raw_posts: list[dict[str, Any]] = []
+        after_cursor: str | None = None
+        seen_cursors: set[str] = set()
+
+        while len(raw_posts) < clean_limit:
+            page_size = min(50, clean_limit - len(raw_posts))
+            q_params: dict[str, Any] = {"fields": active_fields, "limit": page_size}
+            if after_cursor:
+                q_params["after"] = after_cursor
+            posts_resp = safe_provider_json_request(
+                self._graph_url(
+                    f"/{page_id}/published_posts",
+                    query=q_params,
+                    token_value=token_val,
+                ),
+                method="GET",
+                headers=auth_hdrs,
+                allowed_hosts=META_ALLOWED_HOSTS,
+                platform=self.platform,
+            )
+            if (posts_resp.status_code >= 400 or isinstance(posts_resp.data.get("error"), dict)) and active_fields == rich_fields and not raw_posts:
+                active_fields = basic_fields
+                q_params["fields"] = active_fields
+                posts_resp = safe_provider_json_request(
+                    self._graph_url(
+                        f"/{page_id}/published_posts",
+                        query=q_params,
+                        token_value=token_val,
+                    ),
+                    method="GET",
+                    headers=auth_hdrs,
+                    allowed_hosts=META_ALLOWED_HOSTS,
+                    platform=self.platform,
+                )
+            if posts_resp.status_code >= 400 or isinstance(posts_resp.data.get("error"), dict):
+                if raw_posts:
+                    break
+                self._check_graph_auth_or_transient_error(
+                    posts_resp,
+                    default_code="meta_posts_metrics_failed",
+                    default_message="Không đọc được số liệu tương tác bài đăng Facebook Fanpage.",
+                )
+
+            batch = posts_resp.data.get("data") if isinstance(posts_resp.data.get("data"), list) else []
+            if not batch:
+                break
+            raw_posts.extend(e for e in batch if isinstance(e, dict))
+            paging = posts_resp.data.get("paging") if isinstance(posts_resp.data.get("paging"), dict) else {}
+            cursors = paging.get("cursors") if isinstance(paging.get("cursors"), dict) else {}
+            next_after = str(cursors.get("after") or "").strip()
+            if not next_after or not paging.get("next") or next_after in seen_cursors:
+                break
+            seen_cursors.add(next_after)
+            after_cursor = next_after
+
+        def _summary_count(obj: Any) -> int:
+            if isinstance(obj, dict) and isinstance(obj.get("summary"), dict):
+                try:
+                    return max(0, int(obj["summary"].get("total_count") or 0))
+                except (TypeError, ValueError):
+                    return 0
+            return 0
+
+        posts_out: list[dict[str, Any]] = []
+        seen_post_ids: set[str] = set()
+        for entry in raw_posts[:clean_limit]:
+            if not isinstance(entry, dict) or not entry.get("id"):
+                continue
+            ext_id = str(entry["id"]).strip()
+            if ext_id in seen_post_ids:
+                continue
+            seen_post_ids.add(ext_id)
+            msg_txt = str(entry.get("message") or "").strip()
+            first_line = next((ln.strip() for ln in msg_txt.splitlines() if ln.strip()), "")
+            permalink = str(entry.get("permalink_url") or "").strip() or f"https://www.facebook.com/{ext_id}"
+            shares_obj = entry.get("shares") if isinstance(entry.get("shares"), dict) else {}
+            try:
+                shares_cnt = max(0, int(shares_obj.get("count") or 0))
+            except (TypeError, ValueError):
+                shares_cnt = 0
+            comments_cnt = _summary_count(entry.get("comments"))
+            reactions_total = _summary_count(entry.get("reactions"))
+
+            rx_breakdown = {
+                "like": _summary_count(entry.get("rx_like")),
+                "love": _summary_count(entry.get("rx_love")),
+                "haha": _summary_count(entry.get("rx_haha")),
+                "wow": _summary_count(entry.get("rx_wow")),
+                "sad": _summary_count(entry.get("rx_sad")),
+                "angry": _summary_count(entry.get("rx_angry")),
+            }
+            rx_sum_parts = sum(rx_breakdown.values())
+            if reactions_total > rx_sum_parts and "rx_like" not in entry:
+                rx_breakdown["like"] = reactions_total
+            elif rx_sum_parts > reactions_total:
+                reactions_total = rx_sum_parts
+
+            # Match video views if this post corresponds to a Page video
+            views_cnt = 0
+            suffix_id = ext_id.split("_")[-1]
+            if suffix_id in video_views_by_id:
+                views_cnt = video_views_by_id[suffix_id]
+            else:
+                for v_path, v_val in video_views_by_url.items():
+                    if v_path and v_path in permalink:
+                        views_cnt = v_val
+                        break
+
+            is_vid = "/videos/" in permalink or suffix_id in video_views_by_id
+            posts_out.append(
+                {
+                    "external_post_id": ext_id,
+                    "post_type": "video" if is_vid else "post",
+                    "status": "published" if entry.get("is_published", True) else "unpublished",
+                    "title": redact_sensitive_text(first_line or msg_txt, 180) or f"Bài đăng Fanpage #{suffix_id}",
+                    "thumb_url": str(entry.get("full_picture") or "").strip()[:580] or None,
+                    "external_url": permalink[:580],
+                    "raw_created_at": entry.get("created_time"),
+                    "views": views_cnt,
+                    "reactions": reactions_total,
+                    "comments": comments_cnt,
+                    "shares": shares_cnt,
+                    "reactions_breakdown": rx_breakdown,
+                }
+            )
+
+        return {
+            "followers_count": followers,
+            "likes_or_fans_count": fans,
+            "talking_about_count": talking_about,
+            "posts": posts_out,
+            "notes": [
+                "Lấy trực tiếp 6 loại thả cảm xúc (Thích, Yêu thích, Haha, Wow, Buồn, Phẫn nộ), Bình luận và Chia sẻ trên từng bài đăng qua Graph API v21.0.",
+            ],
+        }
+
     def publish(self, account: SocialAccount, payload: PublishPayload, key: str) -> PublishResult:
         if account.access_token is None:
             raise SocialAPIError(409, "token_missing", "Thiếu Page Access Token.", platform=self.platform)

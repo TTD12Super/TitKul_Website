@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from ai_provider import public_ai_settings
+from social_activity_monitor import create_social_activity_monitor_router
 from social_video_probe import probe_video_file, validate_video_for_platform
 from social_config_store import (
     get_public_social_provider_config,
@@ -6552,6 +6553,15 @@ def create_social_publishing_router(
             verify_media_magic_fn=_verify_media_magic,
             audit_log_fn=write_social_audit_log,
             serialize_target_fn=_serialize_target_row,
+        )
+    )
+
+    router.include_router(
+        create_social_activity_monitor_router(
+            get_current_user=get_current_user,
+            connection_factory=connection_factory,
+            table_name_fn=table_name_fn,
+            execute_account_provider_call_fn=_execute_account_provider_call,
         )
     )
 

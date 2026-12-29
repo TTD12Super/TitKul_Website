@@ -107,8 +107,9 @@ TABLES = frozenset(
     "news_item news_list news_sub newsletter order order_detail permission "
     "permission_group photo product product_brand product_cat product_doday "
     "product_item product_list product_mau product_size product_sub pushonesignal "
-    "seo seopage setting social_accounts social_audit_logs social_jobs "
-    "social_oauth_states social_post_targets social_posts social_share_packages "
+    "seo seopage setting social_account_daily_metrics social_accounts social_audit_logs "
+    "social_jobs social_oauth_states social_post_daily_metrics social_post_targets "
+    "social_posts social_share_packages "
     "static status street tags user user_limit user_log "
     "user_online wards".split()
 )
@@ -120,6 +121,7 @@ SCOPED_ONLY_RESOURCES = frozenset({
     "contact", "newsletter", "gallery", "setting", "static", "seopage", "photo", "seo", "danhgia",
     "social_accounts", "social_posts", "social_post_targets", "social_jobs",
     "social_oauth_states", "social_share_packages", "social_audit_logs",
+    "social_account_daily_metrics", "social_post_daily_metrics",
 })
 ORDER_RESOURCES = frozenset({"order", "order_detail"})
 SENSITIVE_FIELDS = frozenset({

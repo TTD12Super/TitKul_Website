@@ -9,7 +9,7 @@
               Công nghệ giáo dục bắt đầu từ <span class="tk-text-shimmer">sự thấu hiểu</span>
             </h1>
             <p class="text-base sm:text-lg text-tk-muted leading-relaxed">
-              <?= tk_site_e($tk_static_intro !== '' ? $tk_static_intro : 'Được thành lập năm 2020 tại TP. Hồ Chí Minh, Công ty Cổ phần TITKUL tập trung nghiên cứu và phát triển phần mềm, AI và AIoT phục vụ chuyển đổi số cho môi trường giáo dục và doanh nghiệp.') ?>
+              <?= tk_site_e($tk_static_intro !== '' ? $tk_static_intro : 'Công ty Cổ Phần Titkul được thành lập năm 2020, chức năng kinh doanh chính là chuyên về nghiên cứu & sản xuất phần mềm ứng dụng trí tuệ nhân tạo, đáp ứng nhu cầu chuyển đổi số cho các cơ quan, ban ngành và đặc biệt phát triển phần mềm hệ thống quản lý trường học thông minh phục vụ ngành Giáo dục có kết nối vào cơ sở dữ liệu dùng chung của Sở GD & ĐT Tp.HCM.') ?>
             </p>
             <div class="flex flex-wrap gap-3 pt-2">
               <a href="#about-timeline" class="px-6 py-3 rounded-full bg-tk-blue text-white text-sm font-bold shadow-md hover:bg-tk-blue-dark transition">Hành trình phát triển ↓</a>
@@ -48,8 +48,8 @@
           </div>
           <div class="bg-white p-6 rounded-2xl border border-tk-line">
             <span class="text-[10px] font-bold uppercase tracking-widest text-tk-red">Lĩnh vực cốt lõi</span>
-            <p class="text-lg font-extrabold text-tk-navy mt-1">Phần mềm · AI · AIoT</p>
-            <p class="text-xs text-tk-muted mt-1">Giáo dục &amp; doanh nghiệp</p>
+            <p class="text-lg font-extrabold text-tk-navy mt-1">Phần mềm ứng dụng AI</p>
+            <p class="text-xs text-tk-muted mt-1">Cơ quan, ban ngành · Giáo dục · Doanh nghiệp</p>
           </div>
           <div class="bg-white p-6 rounded-2xl border border-tk-line">
             <span class="text-[10px] font-bold uppercase tracking-widest text-tk-blue">Trụ sở chính</span>

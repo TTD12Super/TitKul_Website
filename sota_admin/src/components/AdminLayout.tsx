@@ -32,6 +32,9 @@ import {
   Layers,
   ClipboardList,
   KeyRound,
+  PanelLeftClose,
+  PanelLeftOpen,
+  BarChart3,
 } from "lucide-react";
 
 export function routeForSidebarNode(node: SidebarNode): string {
@@ -74,6 +77,8 @@ export function routeForSidebarNode(node: SidebarNode): string {
       return "/onesignal";
     case "social":
       return `/social/${node.type || "multi"}`;
+    case "social_monitor":
+      return "/social-monitor";
     case "profile":
       return "/account/profile";
     case "change_password":
@@ -115,6 +120,8 @@ function iconForModule(mod: string) {
       return ShoppingBag;
     case "social":
       return Share2;
+    case "social_monitor":
+      return BarChart3;
     case "onesignal":
       return BellRing;
     case "places":
@@ -134,6 +141,27 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate();
 
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("sota_admin_sidebar_collapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleDesktopSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("sota_admin_sidebar_collapsed", next ? "1" : "0");
+      } catch {
+        // ignore storage restrictions
+      }
+      window.requestAnimationFrame(() => {
+        window.dispatchEvent(new Event("resize"));
+      });
+      return next;
+    });
+  }, []);
   const [navQuery, setNavQuery] = useState("");
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
     "group:noi-dung-trang-chu": true,
@@ -267,7 +295,17 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
         </Link>
         <button
           type="button"
+          onClick={toggleDesktopSidebar}
+          title="Đóng thanh menu bên trái để mở rộng khung soạn nội dung"
+          aria-label="Đóng thanh menu bên trái"
+          className="hidden lg:inline-flex items-center justify-center rounded-lg border border-sky-100 bg-sky-50/80 p-1.5 text-[#0284C7] hover:bg-sky-100 hover:text-[#0369A1] transition"
+        >
+          <PanelLeftClose className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
           onClick={() => setMobileOpen(false)}
+          aria-label="Đóng menu di động"
           className="lg:hidden rounded-lg p-1 text-slate-400 hover:text-slate-700"
         >
           <X className="w-5 h-5" />
@@ -468,10 +506,12 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen flex bg-[#F0F7FF]">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-68 shrink-0 sticky top-0 h-screen">
-        {renderSidebarContent()}
-      </aside>
+      {/* Desktop Sidebar (collapsible to maximize editor workspace) */}
+      {!sidebarCollapsed && (
+        <aside className="hidden lg:block w-68 shrink-0 sticky top-0 h-screen">
+          {renderSidebarContent()}
+        </aside>
+      )}
 
       {/* Mobile Drawer */}
       {mobileOpen && (
@@ -489,17 +529,52 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
         {/* Topbar */}
         <header className="sticky top-0 z-30 flex h-15 items-center justify-between gap-4 border-b border-sky-100 bg-white/95 px-4 sm:px-6 backdrop-blur-md">
           <div className="flex items-center gap-3">
+            {/* Mobile Hamburger */}
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
+              aria-label="Mở menu di động"
               className="lg:hidden rounded-xl border border-sky-200 p-2 text-[#0284C7] hover:bg-sky-50"
             >
               <Menu className="w-5 h-5" />
             </button>
+
+            {/* Desktop Sidebar Collapse / Expand Toggle */}
+            <button
+              type="button"
+              onClick={toggleDesktopSidebar}
+              title={
+                sidebarCollapsed
+                  ? "Mở lại thanh menu điều hướng bên trái"
+                  : "Đóng thanh menu bên trái để mở rộng khung soạn nội dung"
+              }
+              aria-label={sidebarCollapsed ? "Mở thanh menu bên trái" : "Đóng thanh menu bên trái"}
+              aria-expanded={!sidebarCollapsed}
+              className={`hidden lg:inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                sidebarCollapsed
+                  ? "border-sky-200 bg-sky-50 text-[#0284C7] shadow-2xs hover:bg-sky-100"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              {sidebarCollapsed ? (
+                <>
+                  <PanelLeftOpen className="w-4 h-4 text-[#0284C7]" />
+                  <span>Mở menu</span>
+                </>
+              ) : (
+                <>
+                  <PanelLeftClose className="w-4 h-4 text-[#0284C7]" />
+                  <span>Đóng menu</span>
+                </>
+              )}
+            </button>
+
             <img
               src="./titkul-logo.png"
               alt="TITKUL"
-              className="h-7 w-auto object-contain lg:hidden"
+              className={`h-7 w-auto object-contain ${
+                sidebarCollapsed ? "block" : "lg:hidden"
+              }`}
             />
           </div>
 
@@ -602,7 +677,11 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
+        <main
+          className={`flex-1 p-4 sm:p-6 lg:p-8 w-full mx-auto ${
+            sidebarCollapsed ? "max-w-[1840px]" : "max-w-[1440px]"
+          }`}
+        >
           {children}
         </main>
       </div>

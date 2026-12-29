@@ -2063,6 +2063,47 @@ class SocialWorker:
             now=now,
         )
 
+    def capture_daily_activity_snapshots(self, *, now: datetime | None = None) -> dict[str, Any]:
+        """
+        Capture daily engagement & reaction snapshots for connected Zalo OA, Facebook Fanpage,
+        and TikTok accounts into `table_social_account_daily_metrics` and `table_social_post_daily_metrics`.
+        """
+        from social_activity_monitor import collect_raw_activity_snapshot
+
+        ts_now = now or utc_now()
+        t_accounts = self._table_name("social_accounts")
+
+        def _worker_exec_account_call(
+            conn: pymysql.Connection,
+            *,
+            account_id: int,
+            call_fn: Callable[[Any, SocialAccount], Any],
+        ) -> tuple[str, Any]:
+            with conn.cursor() as cur:
+                cur.execute(f"SELECT * FROM `{t_accounts}` WHERE id=%s LIMIT 1", (account_id,))
+                acc_row = cur.fetchone()
+            conn.commit()
+            if not acc_row:
+                raise SocialAPIError(404, "account_not_found", "Không tìm thấy tài khoản mạng xã hội.")
+            plat = str(acc_row["platform"])
+            provider = get_social_provider(plat)
+            acc_obj = self._prepare_account_with_valid_token(conn, acc_row, now=ts_now, force_refresh=False)
+            try:
+                return plat, call_fn(provider, acc_obj)
+            except SocialAPIError as exc:
+                if exc.code in {"zalo_token_expired", "tiktok_access_token_invalid"}:
+                    acc_obj = self._prepare_account_with_valid_token(conn, acc_row, now=ts_now, force_refresh=True)
+                    return plat, call_fn(provider, acc_obj)
+                raise
+
+        return collect_raw_activity_snapshot(
+            connection_factory=self._connection_factory,
+            table_name_fn=self._table_name,
+            execute_account_provider_call_fn=_worker_exec_account_call,
+            force_refresh=True,
+            now_utc=ts_now,
+        )
+
 
 def build_default_worker(
     *,
@@ -2126,12 +2167,21 @@ def main(argv: list[str] | None = None) -> int:
         pass
 
     try:
+        last_activity_snapshot_mono = 0.0
+        snapshot_interval_sec = 4 * 3600.0  # Auto-snapshot social engagement metrics every 4 hours
         while not stop_requested:
             try:
                 worker.write_heartbeat(status="running", interval_seconds=sleep_interval)
             except Exception:
                 pass
             outcomes = worker.run_once(max_jobs=max(1, args.batch_size))
+            now_mono = time.monotonic()
+            if not outcomes and (now_mono - last_activity_snapshot_mono) >= snapshot_interval_sec:
+                last_activity_snapshot_mono = now_mono
+                try:
+                    worker.capture_daily_activity_snapshots()
+                except Exception:
+                    pass
             try:
                 worker.write_heartbeat(status="running", interval_seconds=sleep_interval)
             except Exception:

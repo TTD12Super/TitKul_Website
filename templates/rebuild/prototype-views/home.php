@@ -21,7 +21,7 @@
             </h1>
 
             <p class="text-base sm:text-lg text-tk-muted leading-relaxed max-w-xl">
-              Công ty Cổ phần TITKUL (thành lập năm 2020 tại TP. Hồ Chí Minh) phát triển phần mềm, AI và AIoT hỗ trợ quản lý giáo dục, kết nối gia đình – nhà trường và đồng hành thực tế cùng các đơn vị.
+              Công ty Cổ Phần Titkul được thành lập năm 2020, chuyên về nghiên cứu &amp; sản xuất phần mềm ứng dụng trí tuệ nhân tạo phục vụ chuyển đổi số cho cơ quan, ban ngành và phát triển hệ thống quản lý trường học thông minh từ Mầm Non, Tiểu học đến THPT có kết nối vào cơ sở dữ liệu dùng chung của Sở GD &amp; ĐT Tp.HCM.
             </p>
 
             <div class="flex flex-wrap items-center gap-3.5 pt-2">

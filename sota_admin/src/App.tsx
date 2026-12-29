@@ -15,6 +15,7 @@ import {
   SingletonPage,
 } from "./pages/SingletonAndPhotoPages";
 import { SocialStudioPage } from "./pages/SocialStudioPage";
+import { SocialActivityMonitorPage } from "./pages/SocialActivityMonitorPage";
 import { InboxPage } from "./pages/InboxPage";
 import {
   OneSignalPage,
@@ -66,7 +67,8 @@ function AppRoutes() {
         <Route path="/photos/static/:type" element={<PhotoStaticPage />} />
         <Route path="/photos/multi/:type" element={<PhotoMultiPage />} />
 
-        {/* 7-View Social Publishing System: Multi-Channel + Publications Manager + 4 Dedicated Channels + API/Token Config */}
+        {/* 7-View Social Publishing System + Dedicated Social Activity Monitor */}
+        <Route path="/social-monitor" element={<SocialActivityMonitorPage />} />
         <Route path="/social" element={<Navigate to="/social/multi" replace />} />
         <Route path="/social/posts" element={<Navigate to="/social/publications" replace />} />
         <Route path="/social/accounts" element={<Navigate to="/social/config" replace />} />

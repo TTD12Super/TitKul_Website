@@ -9,7 +9,7 @@ export function SiteFooter() {
       <div className="site-footer__main max-w-7xl mx-auto px-6">
         <section className="site-footer__identity">
           <a className="site-footer__brand" href="/trang-chu" aria-label="TITKUL, trang chủ"><img src="/assets/images/titkul/titkul-company-logo.png" alt="TITKUL" /></a>
-          <p className="site-footer__statement">Công ty Cổ phần TITKUL — Phần mềm, AI và AIoT phục vụ chuyển đổi số giáo dục.</p>
+          <p className="site-footer__statement">Công ty Cổ Phần Titkul — Nghiên cứu &amp; sản xuất phần mềm ứng dụng trí tuệ nhân tạo, hệ thống quản lý trường học thông minh và chuyển đổi số giáo dục, cơ quan, doanh nghiệp.</p>
           <p className="site-footer__address"><span>VĂN PHÒNG</span>572/14B Âu Cơ, Phường Bảy Hiền, Tp.HCM</p>
         </section>
         <nav className="site-footer__links" aria-label="Sản phẩm"><h2><span>01</span>Sản phẩm</h2><a href="/san-pham">Website Quản Lý Trường Học<span aria-hidden="true">↗</span></a><a href="/san-pham">HDSchool<span aria-hidden="true">↗</span></a><a href="/san-pham">H2School<span aria-hidden="true">↗</span></a><a href="/san-pham">Zalo MiniApp<span aria-hidden="true">↗</span></a></nav>
