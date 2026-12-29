@@ -5,7 +5,7 @@ import { RebuildHeader } from "./RebuildHeader";
 import { SiteFooter } from "./SiteFooter";
 import { PUBLIC_PRODUCT_IMAGE_FALLBACK, PUBLIC_PRODUCT_MEDIA_FALLBACK, PUBLIC_VIDEO_IMAGE_FALLBACK, SafeImage } from "./SafeImage";
 import type { PublicProduct, PublicProductDetail } from "@/lib/publicApi";
-import { cleanProductText, productPresets, productKeyFor, websiteProductCopy, miniappProductCopy, defaultProductFaqs, defaultProductWorkflow, productDetailCopy, type ProductPreset, type ProductResource, type ProductTextPair } from "@/lib/productCatalog";
+import { cleanProductText, productPresets, productKeyFor, websiteProductCopy, miniappProductCopy, defaultProductFaqs, defaultProductWorkflow, productDetailCopy, type ProductPreset, type ProductTextPair } from "@/lib/productCatalog";
 
 type DetailFeature = { id?: number; title?: string; description?: string; photo?: string };
 
@@ -21,6 +21,11 @@ function youtubePosterUrl(url: string): string | null {
 
 function isVideoFile(url: string): boolean {
   return /\.(mp4|webm|ogg)(?:[?#]|$)/i.test(url);
+}
+
+function isGuideVideo(title?: string): boolean {
+  const value = cleanProductText(title).toLocaleLowerCase("vi-VN").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d");
+  return value.includes("hdsd") || value.includes("huong dan");
 }
 
 function drivePreviewUrl(url: string): string | null {
@@ -64,20 +69,9 @@ export function ProductDetailPage({ product, keyName, detail, staticSpec = false
   const highlights: DetailFeature[] = db?.highlights?.length ? db.highlights : (copy?.highlights ?? []).map((title) => ({ title }));
   const benefits: DetailFeature[] = db?.benefits?.length ? db.benefits : (copy?.benefits ?? []).map(([title, description]) => ({ title, description }));
   const workflow: ProductTextPair[] = copy?.workflow ?? defaultProductWorkflow;
-  const hiddenGuideTitles = keyName === "website"
-    ? ["HƯỚNG DẪN ĐĂNG NHẬP & PHÂN QUYỀN TÀI KHOẢN", "CÁCH ĐỌC BIỂU ĐỒ PHÂN BỐ BMI & TIẾN ĐỘ SỔ BÉ NGOAN", "QUY TRÌNH CẤU HÌNH THỰC ĐƠN & DUYỆT ĐƠN XIN NGHỈ PHÉP"]
-    : keyName === "hdschool"
-      ? ["ĐỐI VỚI BAN GIÁM HIỆU", "ĐỐI VỚI GIÁO VIÊN", "ĐỐI VỚI PHỤ HUYNH HỌC SINH", "ĐỐI VỚI HỌC SINH"]
-      : [];
-  const guides = db?.guides?.length
-    ? db.guides.filter((guide) => !hiddenGuideTitles.includes(cleanProductText(guide.title).toUpperCase()))
-      .map((guide) => ({ title: cleanProductText(guide.title), href: guide.slug_vi ? `/${guide.slug_vi}` : "#pd-guides" }))
-    : (keyName === "website" ? [] : (copy?.guides ?? []).map((title) => ({ title, href: "#pd-guides" })));
-  const resources: ProductResource[] = productDetailCopy[keyName as ProductPreset["key"]]?.resources ?? [];
   const videos = [
-    ...(detail?.videos ?? []).filter((video) => typeof video.link_video === "string" && youtubeEmbedUrl(video.link_video) !== null && !(keyName === "hdschool" && cleanProductText(video.title) === "Hướng dẫn thanh toán học phí trên Ứng dụng HDSchool"))
+    ...(detail?.videos ?? []).filter((video) => typeof video.link_video === "string" && youtubeEmbedUrl(video.link_video) !== null && !isGuideVideo(video.title))
       .map((video) => ({ title: cleanProductText(video.title) || title, url: video.link_video ?? "", poster: youtubePosterUrl(video.link_video ?? "") ?? images[0] ?? "/assets/images/titkul/titkul-company-logo.png", source: "database" as const })),
-    ...resources.filter((resource) => resource.kind === "video").map((resource) => ({ title: resource.title, url: resource.url, poster: images[0] ?? "/assets/images/titkul/titkul-company-logo.png", typeLabel: resource.typeLabel, source: "resource" as const })),
   ];
   const faqs = keyName === "hdschool" ? defaultProductFaqs : [];
 
@@ -192,16 +186,16 @@ export function ProductDetailPage({ product, keyName, detail, staticSpec = false
           <div id="detailWorkflow" className="grid sm:grid-cols-2 lg:grid-cols-4 gap-5">{workflow.map(([stepTitle, description], index) => <article key={stepTitle} className="p-5 rounded-2xl bg-white border border-tk-line"><span className="text-xs font-extrabold text-tk-red">{String(index + 1).padStart(2, "0")}</span><h3 className="mt-3 font-extrabold text-tk-navy">{stepTitle}</h3><p className="mt-2 text-xs leading-relaxed text-tk-muted">{description}</p></article>)}</div>
         </section>
 
-        <section id="pd-guides" className="bg-tk-mist border-y border-tk-line py-20">
-          <div className="max-w-7xl mx-auto px-6 grid lg:grid-cols-12 gap-12"><div className="lg:col-span-6 space-y-6"><div><p className="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-blue mb-2">Bắt Đầu Sử Dụng</p><h2 className="text-2xl sm:text-3xl font-extrabold text-tk-navy">Tài liệu hướng dẫn</h2></div>
-              <div id="detailGuides" className="space-y-3">{resources.filter((resource) => resource.kind === "pdf" || resource.kind === "word").map((resource) => <a key={resource.url} href={resource.url} target="_blank" rel="noopener noreferrer" className="group flex items-center gap-4 p-4 rounded-2xl bg-white border border-tk-line hover:shadow-md transition"><span className={`w-11 h-11 shrink-0 rounded-xl ${resource.kind === "pdf" ? "text-tk-red bg-tk-red-soft" : "text-tk-blue bg-tk-blue-soft"} grid place-items-center`} aria-hidden="true"><svg viewBox="0 0 24 24" className="w-6 h-6" fill="none"><path d="M6 3.5h8l4 4v13H6z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round"/><path d="M14 3.8v4h4M8.5 12h7M8.5 15h7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg></span><span className="flex-1 min-w-0"><small className={`block text-[10px] font-bold uppercase tracking-widest ${resource.kind === "pdf" ? "text-tk-red" : "text-tk-blue"}`}>{resource.typeLabel}</small><strong className="mt-1 block text-sm text-tk-navy">{resource.title}</strong></span><b className={`shrink-0 ${resource.kind === "pdf" ? "text-tk-red" : "text-tk-blue"}`} aria-hidden="true">↗</b></a>)}
-                {guides.map((guide, index) => <a key={`${guide.title}-${index}`} href={guide.href} className="group flex items-center gap-4 p-4 rounded-2xl bg-white border border-tk-line hover:border-tk-blue/50 hover:shadow-md transition"><span className="w-10 h-10 rounded-xl bg-tk-blue-soft text-tk-blue grid place-items-center font-extrabold">{String(index + 1).padStart(2, "0")}</span><span className="flex-1"><small className="block text-[10px] font-bold uppercase tracking-widest text-tk-muted">Hướng dẫn</small><strong className="mt-1 block text-sm text-tk-navy">{guide.title}</strong></span><b className="text-tk-blue">→</b></a>)}
-              </div></div>
-            <div className="lg:col-span-6 space-y-6"><div><p className="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-red mb-2">Video Trải Nghiệm</p><h2 className="text-2xl sm:text-3xl font-extrabold text-tk-navy">Xem thao tác trực quan</h2></div>
-              <div id="detailVideos" className="grid sm:grid-cols-2 gap-4">{videos.length ? videos.map((video, index) => <button key={`${video.url}-${index}`} type="button" onClick={() => setVideoIndex(index)} className="group block w-full text-left overflow-hidden rounded-2xl border border-tk-line bg-white hover:shadow-lg transition cursor-pointer"><span className="relative block aspect-video overflow-hidden bg-tk-mist"><SafeImage src={video.poster} fallbackSrc={PUBLIC_VIDEO_IMAGE_FALLBACK} alt={video.title} className="h-full w-full object-cover group-hover:scale-105 transition duration-500" loading="lazy" /><span className={`absolute inset-0 grid place-items-center ${video.source === "resource" ? "bg-tk-navy/10" : ""}`}><span className={`${video.source === "resource" ? "w-12 h-12 shadow-lg" : "w-11 h-11"} rounded-full bg-tk-red text-white grid place-items-center`} aria-hidden="true">{video.source === "resource" ? <svg viewBox="0 0 24 24" className="w-6 h-6" fill="currentColor"><path d="M8 5.8c0-.8.9-1.3 1.6-.8l9.1 5.2a.9.9 0 0 1 0 1.6l-9.1 5.2A.9.9 0 0 1 8 16.2z"/></svg> : "▶"}</span></span></span>{video.source === "resource" ? <span className="block p-3"><small className="block text-[10px] font-bold uppercase tracking-widest text-tk-red">{video.typeLabel}</small><strong className="mt-1 block text-sm text-tk-navy">{video.title}</strong><span className="mt-2 block text-xs font-bold text-tk-blue">Xem video ↗</span></span> : <strong className="block p-3 text-xs text-tk-navy">{video.title}</strong>}</button>) : <div className="sm:col-span-2 rounded-2xl border border-dashed border-tk-line bg-white p-8 text-center"><p className="text-sm font-bold text-tk-navy">Video trải nghiệm đang được cập nhật</p><p className="mt-1 text-xs text-tk-muted">TITKUL sẽ bổ sung video hướng dẫn sử dụng tại đây.</p></div>}</div>
+        {(keyName === "website" || keyName === "miniapp") && <section id="pd-guides" className="bg-tk-mist border-y border-tk-line py-20">
+          <div className="max-w-7xl mx-auto px-6 grid lg:grid-cols-12 gap-12"><div className={`flex flex-col items-start justify-center space-y-5 ${videos.length ? "lg:col-span-6" : "lg:col-span-12"}`}><div><p className="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-blue mb-2">Bắt Đầu Sử Dụng</p><h2 className="text-2xl sm:text-3xl font-extrabold text-tk-navy">Tài liệu hướng dẫn tập trung</h2></div>
+              <p className="max-w-xl text-sm leading-relaxed text-tk-muted">Tài liệu HDSD được gom về một thư viện chung, phân loại theo sản phẩm và nhóm người sử dụng để nhà trường tìm nhanh đúng hướng dẫn.</p>
+              <a href={`/huong-dan-su-dung#guide-${keyName}`} className="inline-flex items-center gap-2 rounded-full bg-tk-blue px-6 py-3 text-sm font-bold text-white transition hover:bg-tk-blue-dark">Xem HDSD {preset?.shortName ?? title} <span aria-hidden="true">↗</span></a>
             </div>
+            {videos.length > 0 && <div className="lg:col-span-6 space-y-6"><div><p className="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-red mb-2">Video Sản Phẩm</p><h2 className="text-2xl sm:text-3xl font-extrabold text-tk-navy">Xem thao tác trực quan</h2></div>
+              <div id="detailVideos" className="grid sm:grid-cols-2 gap-4">{videos.map((video, index) => <button key={`${video.url}-${index}`} type="button" onClick={() => setVideoIndex(index)} className="group block w-full text-left overflow-hidden rounded-2xl border border-tk-line bg-white hover:shadow-lg transition cursor-pointer"><span className="relative block aspect-video overflow-hidden bg-tk-mist"><SafeImage src={video.poster} fallbackSrc={PUBLIC_VIDEO_IMAGE_FALLBACK} alt={video.title} className="h-full w-full object-cover group-hover:scale-105 transition duration-500" loading="lazy" /><span className="absolute inset-0 grid place-items-center"><span className="w-11 h-11 rounded-full bg-tk-red text-white grid place-items-center" aria-hidden="true">▶</span></span></span><strong className="block p-3 text-xs text-tk-navy">{video.title}</strong></button>)}</div>
+            </div>}
           </div>
-        </section>
+        </section>}
 
         {faqs.length > 0 && <section id="pd-faq" className="max-w-4xl mx-auto px-6 py-20"><div className="text-center mb-10 space-y-2"><p className="text-[11px] font-bold uppercase tracking-[0.16em] text-tk-blue">Hỏi Đáp Thường Gặp</p><h2 className="tk-sec-title text-3xl font-extrabold text-tk-navy">Giải đáp nhanh trước khi triển khai</h2></div>
           <div id="detailFaqs" className="space-y-3">{faqs.map(([question, answer], index) => { const isOpen = openFaqs.includes(index); return <div key={question} className="rounded-2xl border border-tk-line bg-white overflow-hidden"><button type="button" className="w-full px-6 py-4 text-left flex items-center justify-between gap-4 cursor-pointer hover:bg-tk-mist/60 transition" aria-expanded={isOpen} onClick={() => setOpenFaqs((current) => current.includes(index) ? current.filter((item) => item !== index) : [...current, index])}><span className="text-sm font-extrabold text-tk-navy">{question}</span><span className="shrink-0 w-7 h-7 rounded-full bg-tk-blue-soft text-tk-blue grid place-items-center text-sm font-bold transition-transform">{isOpen ? "−" : "+"}</span></button>{isOpen && <div className="px-6 pb-5 text-sm text-tk-muted leading-relaxed">{answer}</div>}</div>; })}</div>

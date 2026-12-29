@@ -8,6 +8,8 @@ desktop.ini
 .idea/
 *.suo
 *.user
+*.tsbuildinfo
+**/ic.zip
 node_modules/
 __pycache__/
 *.py[cod]
@@ -22,9 +24,16 @@ caches/*
 *.cache
 
 # Uploads (nếu người dùng upload ảnh)
+upload/
 uploads/
 images/uploads/
 *.mp4
+
+# Local QA / Reviewer evidence & archives
+reviewer_evidence/
+TITKUL_LandingPage_Source/
+TITKUL_LandingPage_Source.zip
+Tong_hop_hinh_anh_Titkul/
 
 # Config chứa thông tin nhạy cảm
 config.local.php
@@ -58,6 +67,10 @@ assets/dflip/dflip/.git/
 !assets/images/titkul/section-4/hd-school/*.png
 !assets/images/titkul/section-4/miniapp/*.png
 !assets/images/titkul/section-4/website-quan-ly-truong-hoc/*.png
+!sota_admin/public/*.png
+!sota/*.png
+!public_site_react/public/assets/images/titkul/**/*.png
+!public_site_react/public/assets/images/titkul/**/*.jpg
 
 # Local FastAPI runtime data and database copy
 sota_api/.runtime/

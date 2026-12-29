@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import os
 from pathlib import Path
+import time
 import urllib.parse
 from datetime import timedelta
 from typing import Any
@@ -21,6 +25,7 @@ from social_providers.base import (
     is_public_https_url,
     safe_provider_json_request,
 )
+from social_config_store import social_cfg
 from social_security import SocialAPIError, redact_sensitive_text, utc_now
 
 
@@ -36,6 +41,14 @@ TIKTOK_PRIVACY_LEVELS = frozenset({
 })
 TIKTOK_PHOTO_EXTENSIONS = frozenset({".jpg", ".jpeg", ".webp"})
 TIKTOK_VIDEO_EXTENSIONS = frozenset({".mp4", ".webm", ".mov"})
+TIKTOK_TOKEN_ERROR_CODES = frozenset({"access_token_invalid", "token_expired"})
+TIKTOK_TRANSIENT_ERROR_CODES = frozenset({"rate_limit_exceeded", "internal_error", "temporarily_unavailable"})
+TIKTOK_PROCESSING_STATUSES = frozenset({
+    "PROCESSING_UPLOAD",
+    "PROCESSING_DOWNLOAD",
+    "PROCESSING_TRANSCODE",
+    "IN_PROGRESS",
+})
 
 
 def _url_matches_verified_prefix(url: str, prefixes: tuple[str, ...]) -> bool:
@@ -44,12 +57,94 @@ def _url_matches_verified_prefix(url: str, prefixes: tuple[str, ...]) -> bool:
     return any(url.startswith(prefix) for prefix in prefixes)
 
 
+def verify_tiktok_webhook_signature(
+    raw_body: bytes,
+    signature_header: str | None,
+    *,
+    now_epoch: int | None = None,
+    tolerance_seconds: int = 300,
+) -> None:
+    """
+    Verify TikTok webhook `TikTok-Signature: t=<unix_ts>,s=<hex_hmac_sha256>` header
+    over `<timestamp>.<raw_body_utf8>` using `TIKTOK_WEBHOOK_SECRET` (or `TIKTOK_CLIENT_SECRET`
+    when `TIKTOK_WEBHOOK_ENABLED=true`).
+    """
+    webhook_secret = social_cfg("TIKTOK_WEBHOOK_SECRET")
+    if not webhook_secret and env_bool("TIKTOK_WEBHOOK_ENABLED", False):
+        webhook_secret = social_cfg("TIKTOK_CLIENT_SECRET")
+    if not webhook_secret:
+        raise SocialAPIError(
+            status_code=503,
+            code="webhook_not_configured",
+            message="Chưa cấu hình TIKTOK_WEBHOOK_SECRET để xác thực chữ ký Webhook TikTok.",
+            retryable=False,
+            platform="tiktok",
+        )
+
+    header_val = str(signature_header or "").strip()
+    if not header_val:
+        raise SocialAPIError(
+            status_code=401,
+            code="invalid_webhook_signature",
+            message="Thiếu header chữ ký TikTok-Signature.",
+            retryable=False,
+            platform="tiktok",
+        )
+
+    ts_raw: str | None = None
+    sig_hex: str | None = None
+    for part in header_val.split(","):
+        k, sep, v = part.strip().partition("=")
+        if not sep:
+            continue
+        if k.strip() == "t":
+            ts_raw = v.strip()
+        elif k.strip() == "s":
+            sig_hex = v.strip().lower()
+
+    if not ts_raw or not ts_raw.isdigit() or not sig_hex or len(sig_hex) != 64:
+        raise SocialAPIError(
+            status_code=401,
+            code="invalid_webhook_signature",
+            message="Định dạng chữ ký TikTok-Signature không hợp lệ.",
+            retryable=False,
+            platform="tiktok",
+        )
+
+    ts_int = int(ts_raw)
+    curr_epoch = int(now_epoch if now_epoch is not None else time.time())
+    if abs(curr_epoch - ts_int) > max(30, int(tolerance_seconds)):
+        raise SocialAPIError(
+            status_code=401,
+            code="webhook_timestamp_expired",
+            message="Dấu thời gian của TikTok Webhook nằm ngoài cửa sổ chống phát lại (replay window).",
+            retryable=False,
+            platform="tiktok",
+        )
+
+    signed_payload = ts_raw.encode("ascii") + b"." + raw_body
+    expected_hex = hmac.new(
+        webhook_secret.encode("utf-8"),
+        signed_payload,
+        hashlib.sha256,
+    ).hexdigest().lower()
+
+    if not hmac.compare_digest(expected_hex, sig_hex):
+        raise SocialAPIError(
+            status_code=401,
+            code="invalid_webhook_signature",
+            message="Chữ ký HMAC-SHA256 của TikTok Webhook không hợp lệ.",
+            retryable=False,
+            platform="tiktok",
+        )
+
+
 class TikTokProvider:
     platform = "tiktok"
     uses_pkce = True
 
     def _credentials(self) -> tuple[str, str]:
-        return os.getenv("TIKTOK_CLIENT_KEY", "").strip(), os.getenv("TIKTOK_CLIENT_SECRET", "").strip()
+        return social_cfg("TIKTOK_CLIENT_KEY"), social_cfg("TIKTOK_CLIENT_SECRET")
 
     def _require_credentials(self) -> tuple[str, str]:
         client_key, client_secret = self._credentials()
@@ -63,8 +158,18 @@ class TikTokProvider:
             )
         return client_key, client_secret
 
+    def _check_tiktok_token_error(self, status_code: int, err_code: str) -> None:
+        if status_code == 401 or err_code in TIKTOK_TOKEN_ERROR_CODES:
+            raise SocialAPIError(
+                status_code=401,
+                code="tiktok_access_token_invalid",
+                message="Access token TikTok đã hết hạn hoặc không hợp lệ.",
+                retryable=True,
+                platform=self.platform,
+            )
+
     def _requested_scopes(self) -> tuple[str, ...]:
-        raw = os.getenv("TIKTOK_OAUTH_SCOPES", "").strip()
+        raw = social_cfg("TIKTOK_OAUTH_SCOPES")
         if not raw:
             return TIKTOK_DEFAULT_SCOPES
         allowed = {"user.info.basic", "video.publish", "video.upload", "video.list", "video.manage"}
@@ -99,7 +204,7 @@ class TikTokProvider:
             warnings.append("Thiếu cấu hình TIKTOK_CLIENT_KEY hoặc TIKTOK_CLIENT_SECRET.")
         if not audit_approved:
             warnings.append(
-                "Ứng dụng TikTok chưa qua audit (TIKTOK_APP_AUDIT_APPROVED=false): đăng trực tiếp chỉ hỗ trợ chế độ riêng tư (SELF_ONLY) hoặc gửi bản nháp vào hộp thư."
+                "Ứng dụng TikTok chưa qua audit (TIKTOK_APP_AUDIT_APPROVED=false): đăng trực tiếp (DIRECT_POST) chỉ cho phép chế độ riêng tư SELF_ONLY hoặc dùng MEDIA_UPLOAD gửi bản nháp vào hộp thư."
             )
         if not verified_prefixes:
             warnings.append(
@@ -128,7 +233,7 @@ class TikTokProvider:
             warnings=tuple(warnings),
             notes=(
                 "TikTok tách riêng quyền video.publish, video.upload, video.list và video.manage.",
-                "Khởi tạo publish chỉ trả publish_id; cần poll /v2/post/publish/status/fetch/ tới khi hoàn tất.",
+                "Khởi tạo publish chỉ trả publish_id; bắt buộc poll /v2/post/publish/status/fetch/ hoặc nhận Webhook ký số tới khi hoàn tất. Bản nháp MEDIA_UPLOAD vào hộp thư có trạng thái riêng queued_in_inbox, không gộp giả thành published.",
             ),
         )
 
@@ -152,31 +257,61 @@ class TikTokProvider:
         }
         return f"{TIKTOK_AUTHORIZE_URL}?{urllib.parse.urlencode(query)}"
 
-    def _parse_token_response(self, data: dict[str, Any], status_code: int) -> TokenResult:
-        access_token = str(data.get("access_token") or "").strip()
-        if status_code >= 400 or not access_token:
+    def _parse_token_response(
+        self,
+        data: dict[str, Any],
+        status_code: int,
+        *,
+        is_refresh: bool = False,
+    ) -> TokenResult:
+        if status_code == 429 or status_code >= 500:
+            raise SocialAPIError(
+                status_code=502,
+                code="tiktok_oauth_unavailable",
+                message="Máy chủ TikTok OAuth tạm thời quá tải hoặc gián đoạn.",
+                retryable=True,
+                platform=self.platform,
+            )
+
+        token_source = data
+        if not token_source.get("access_token") and isinstance(data.get("data"), dict):
+            token_source = data["data"]
+
+        access_token = str(token_source.get("access_token") or "").strip()
+        if status_code >= 400 or not access_token or data.get("error"):
             err_msg = redact_sensitive_text(
-                data.get("error_description") or data.get("error") or "TikTok OAuth không cấp được access token.",
+                data.get("error_description")
+                or token_source.get("description")
+                or data.get("error")
+                or "TikTok OAuth không cấp được access token.",
                 180,
             )
+            if is_refresh:
+                raise SocialAPIError(
+                    status_code=401,
+                    code="reauthorization_required",
+                    message=f"Refresh token TikTok đã hết hạn hoặc bị thu hồi ({err_msg}); cần kết nối lại OAuth.",
+                    retryable=False,
+                    platform=self.platform,
+                )
             raise SocialAPIError(
                 status_code=502,
                 code="tiktok_oauth_failed",
                 message=err_msg,
-                retryable=status_code >= 500,
+                retryable=False,
                 platform=self.platform,
             )
-        refresh_token = str(data.get("refresh_token") or "").strip()
-        open_id = str(data.get("open_id") or "").strip()
-        raw_scope = str(data.get("scope") or "").strip()
+        refresh_token = str(token_source.get("refresh_token") or "").strip()
+        open_id = str(token_source.get("open_id") or "").strip()
+        raw_scope = str(token_source.get("scope") or "").strip()
         scopes = tuple(s.strip() for s in raw_scope.split(",") if s.strip())
         now = utc_now()
         try:
-            expires_in = max(60, int(data.get("expires_in") or 86400))
+            expires_in = max(60, int(token_source.get("expires_in") or 86400))
         except (TypeError, ValueError):
             expires_in = 86400
         try:
-            refresh_expires_in = max(3600, int(data.get("refresh_expires_in") or 31536000))
+            refresh_expires_in = max(3600, int(token_source.get("refresh_expires_in") or 31536000))
         except (TypeError, ValueError):
             refresh_expires_in = 31536000
 
@@ -212,7 +347,7 @@ class TikTokProvider:
             allowed_hosts=TIKTOK_ALLOWED_HOSTS,
             platform=self.platform,
         )
-        return self._parse_token_response(resp.data, resp.status_code)
+        return self._parse_token_response(resp.data, resp.status_code, is_refresh=False)
 
     def refresh_token(self, account: SocialAccount) -> TokenResult:
         client_key, client_secret = self._require_credentials()
@@ -235,7 +370,7 @@ class TikTokProvider:
             allowed_hosts=TIKTOK_ALLOWED_HOSTS,
             platform=self.platform,
         )
-        return self._parse_token_response(resp.data, resp.status_code)
+        return self._parse_token_response(resp.data, resp.status_code, is_refresh=True)
 
     def query_creator_info(self, token: SecretStr) -> dict[str, Any]:
         resp = safe_provider_json_request(
@@ -246,8 +381,54 @@ class TikTokProvider:
             allowed_hosts=TIKTOK_ALLOWED_HOSTS,
             platform=self.platform,
         )
-        data = resp.data.get("data") if isinstance(resp.data.get("data"), dict) else {}
-        return data
+        err_obj = resp.data.get("error") if isinstance(resp.data.get("error"), dict) else {}
+        err_code = str(err_obj.get("code") or "ok").strip()
+        self._check_tiktok_token_error(resp.status_code, err_code)
+
+        if resp.status_code == 429 or resp.status_code >= 500 or err_code in TIKTOK_TRANSIENT_ERROR_CODES:
+            raise SocialAPIError(
+                status_code=502,
+                code="tiktok_creator_info_unavailable",
+                message="TikTok tạm thời quá tải khi truy vấn thông tin quyền đăng của creator.",
+                retryable=True,
+                platform=self.platform,
+            )
+        if resp.status_code >= 400 or err_code != "ok":
+            raise SocialAPIError(
+                status_code=409 if resp.status_code < 500 else 502,
+                code=f"tiktok_{err_code}",
+                message=redact_sensitive_text(
+                    err_obj.get("message") or "TikTok từ chối truy vấn thông tin creator_info.",
+                    220,
+                ),
+                retryable=False,
+                platform=self.platform,
+            )
+
+        raw = resp.data.get("data") if isinstance(resp.data.get("data"), dict) else {}
+        privacy_opts = raw.get("privacy_level_options")
+        clean_priv = (
+            [str(p).strip().upper() for p in privacy_opts if isinstance(p, str) and str(p).strip()]
+            if isinstance(privacy_opts, list)
+            else []
+        )
+        max_dur: int | None = None
+        if raw.get("max_video_post_duration_sec") is not None:
+            try:
+                max_dur = max(1, int(raw["max_video_post_duration_sec"]))
+            except (TypeError, ValueError):
+                max_dur = None
+
+        return {
+            "creator_username": str(raw.get("creator_username") or "").strip()[:120] or None,
+            "creator_nickname": str(raw.get("creator_nickname") or "").strip()[:120] or None,
+            "creator_avatar_url": str(raw.get("creator_avatar_url") or "").strip()[:500] or None,
+            "privacy_level_options": clean_priv,
+            "comment_disabled": bool(raw.get("comment_disabled", False)),
+            "duet_disabled": bool(raw.get("duet_disabled", False)),
+            "stitch_disabled": bool(raw.get("stitch_disabled", False)),
+            "max_video_post_duration_sec": max_dur,
+        }
 
     def get_account(self, token: SecretStr) -> AccountInfo:
         resp = safe_provider_json_request(
@@ -257,15 +438,19 @@ class TikTokProvider:
             allowed_hosts=TIKTOK_ALLOWED_HOSTS,
             platform=self.platform,
         )
+        err_obj = resp.data.get("error") if isinstance(resp.data.get("error"), dict) else {}
+        err_code = str(err_obj.get("code") or "ok").strip()
+        self._check_tiktok_token_error(resp.status_code, err_code)
+
         data = resp.data.get("data") if isinstance(resp.data.get("data"), dict) else {}
         user = data.get("user") if isinstance(data.get("user"), dict) else {}
         open_id = str(user.get("open_id") or "").strip()
-        if resp.status_code >= 400 or not open_id:
+        if resp.status_code >= 400 or err_code != "ok" or not open_id:
             raise SocialAPIError(
                 status_code=502,
                 code="tiktok_user_lookup_failed",
                 message="Không đọc được thông tin tài khoản TikTok sau khi xác thực.",
-                retryable=resp.status_code >= 500,
+                retryable=resp.status_code == 429 or resp.status_code >= 500,
                 platform=self.platform,
             )
         display_name = str(user.get("display_name") or f"TikTok {open_id[:10]}").strip()[:255]
@@ -281,11 +466,17 @@ class TikTokProvider:
         if "video.publish" in token_result.granted_scopes:
             try:
                 cinfo = self.query_creator_info(token_result.access_token)
-                privacy_opts = cinfo.get("privacy_level_options")
-                if isinstance(privacy_opts, list):
-                    creator_meta["privacy_level_options"] = [str(p) for p in privacy_opts if isinstance(p, str)]
-                if cinfo.get("creator_nickname"):
-                    creator_meta["creator_nickname"] = str(cinfo["creator_nickname"])[:120]
+                for key in (
+                    "privacy_level_options",
+                    "creator_nickname",
+                    "creator_username",
+                    "comment_disabled",
+                    "duet_disabled",
+                    "stitch_disabled",
+                    "max_video_post_duration_sec",
+                ):
+                    if cinfo.get(key) is not None:
+                        creator_meta[key] = cinfo[key]
             except SocialAPIError:
                 pass
 
@@ -351,7 +542,12 @@ class TikTokProvider:
             "disable_stitch",
             "auto_add_music",
             "photo_cover_index",
+            "video_cover_timestamp_ms",
+            "brand_content_toggle",
+            "brand_organic_toggle",
+            "is_aigc",
             "media_urls",
+            "media",
         }
         unknown = set(payload.keys()) - allowed_keys
         if unknown:
@@ -387,6 +583,37 @@ class TikTokProvider:
                     platform=self.platform,
                 )
 
+        video_items = [m for m in media if isinstance(m, dict) and m.get("media_kind") == "video"]
+        photo_items = [
+            m
+            for m in media
+            if isinstance(m, dict)
+            and m.get("media_kind") == "image"
+            and m.get("role") != "video_cover"
+        ]
+
+        if video_items and (photo_items or payload.get("media_urls")):
+            raise SocialAPIError(
+                status_code=422,
+                code="tiktok_mixed_media_unsupported",
+                message="TikTok không hỗ trợ đăng chung video và hình ảnh trong cùng một bài; hãy chọn chỉ 1 video hoặc từ 1–35 ảnh.",
+                platform=self.platform,
+            )
+        if len(video_items) > 1:
+            raise SocialAPIError(
+                status_code=422,
+                code="tiktok_multiple_videos_unsupported",
+                message="Mỗi bài đăng TikTok chỉ hỗ trợ tối đa 1 tệp video.",
+                platform=self.platform,
+            )
+        if len(photo_items) > 35:
+            raise SocialAPIError(
+                status_code=422,
+                code="tiktok_too_many_photos",
+                message="TikTok PHOTO chỉ hỗ trợ tối đa 35 ảnh trong một bài.",
+                platform=self.platform,
+            )
+
         cleaned: dict[str, Any] = {"post_mode": post_mode}
 
         raw_media_type = payload.get("media_type")
@@ -400,13 +627,30 @@ class TikTokProvider:
                     message="Trường media_type của TikTok chỉ hỗ trợ VIDEO hoặc PHOTO.",
                     platform=self.platform,
                 )
+            if inferred_type == "VIDEO" and (photo_items or payload.get("media_urls")):
+                raise SocialAPIError(
+                    status_code=422,
+                    code="tiktok_media_type_mismatch",
+                    message="media_type=VIDEO nhưng bài viết đang đính kèm hình ảnh.",
+                    platform=self.platform,
+                )
+            if inferred_type == "PHOTO" and video_items:
+                raise SocialAPIError(
+                    status_code=422,
+                    code="tiktok_media_type_mismatch",
+                    message="media_type=PHOTO nhưng bài viết đang đính kèm tệp video.",
+                    platform=self.platform,
+                )
             cleaned["media_type"] = inferred_type
-        elif media:
-            kinds = {str(m.get("media_kind")) for m in media}
-            inferred_type = "VIDEO" if "video" in kinds else "PHOTO"
-            cleaned["media_type"] = inferred_type
+        elif video_items:
+            inferred_type = "VIDEO"
+            cleaned["media_type"] = "VIDEO"
+        elif photo_items or payload.get("media_urls"):
+            inferred_type = "PHOTO"
+            cleaned["media_type"] = "PHOTO"
 
         privacy = payload.get("privacy_level")
+        priv_val: str | None = None
         if privacy is not None:
             priv_val = str(privacy).strip().upper()
             if priv_val not in TIKTOK_PRIVACY_LEVELS:
@@ -418,22 +662,52 @@ class TikTokProvider:
                 )
             if (
                 post_mode == "DIRECT_POST"
-                and priv_val == "PUBLIC_TO_EVERYONE"
+                and priv_val != "SELF_ONLY"
                 and not env_bool("TIKTOK_APP_AUDIT_APPROVED", False)
             ):
                 raise SocialAPIError(
                     status_code=409,
                     code="tiktok_unaudited_public_blocked",
-                    message="Ứng dụng TikTok chưa qua audit (TIKTOK_APP_AUDIT_APPROVED=false); không thể đăng trực tiếp ở chế độ PUBLIC_TO_EVERYONE.",
+                    message="Ứng dụng TikTok chưa qua audit (TIKTOK_APP_AUDIT_APPROVED=false); đăng trực tiếp chỉ cho phép chế độ riêng tư SELF_ONLY hoặc chuyển sang gửi bản nháp MEDIA_UPLOAD.",
                     retryable=False,
                     platform=self.platform,
                 )
+            if account is not None and isinstance(account.capabilities, dict):
+                stored_opts = account.capabilities.get("privacy_level_options")
+                if isinstance(stored_opts, list) and stored_opts and priv_val not in stored_opts:
+                    raise SocialAPIError(
+                        status_code=409,
+                        code="tiktok_privacy_disallowed_for_creator",
+                        message="Chế độ hiển thị đã chọn không nằm trong privacy_level_options của tài khoản TikTok này.",
+                        retryable=False,
+                        platform=self.platform,
+                    )
             cleaned["privacy_level"] = priv_val
 
-        # Validate PHOTO media formats and verified prefixes strictly!
         verified_prefixes = get_verified_tiktok_prefixes()
+
+        if inferred_type == "VIDEO" and video_items:
+            vid_item = video_items[0]
+            v_ext = Path(str(vid_item.get("filename") or "")).suffix.lower()
+            if v_ext not in TIKTOK_VIDEO_EXTENSIONS:
+                raise SocialAPIError(
+                    status_code=422,
+                    code="tiktok_invalid_video_format",
+                    message="TikTok VIDEO chỉ hỗ trợ định dạng .mp4, .webm hoặc .mov.",
+                    platform=self.platform,
+                )
+            if verified_prefixes:
+                v_url = build_public_media_url(str(vid_item["bucket"]), str(vid_item["filename"]), platform=self.platform)
+                if not _url_matches_verified_prefix(v_url, verified_prefixes):
+                    raise SocialAPIError(
+                        status_code=409,
+                        code="tiktok_unverified_media_domain",
+                        message="SOCIAL_MEDIA_PUBLIC_BASE_URL chưa khớp với prefix HTTPS đã xác minh trong TIKTOK_VERIFIED_MEDIA_PREFIXES.",
+                        platform=self.platform,
+                    )
+
+        photo_count = len(photo_items)
         if inferred_type == "PHOTO":
-            photo_items = [m for m in media if m.get("media_kind") == "image"]
             for item in photo_items:
                 ext = Path(str(item.get("filename") or "")).suffix.lower()
                 if ext not in (TIKTOK_PHOTO_EXTENSIONS | {".png"}):
@@ -480,7 +754,8 @@ class TikTokProvider:
                         )
                     validated_urls.append(u_str)
                 cleaned["media_urls"] = validated_urls
-            elif photo_items:
+                photo_count = len(validated_urls)
+            elif photo_items and account is not None:
                 if not verified_prefixes:
                     raise SocialAPIError(
                         status_code=409,
@@ -512,7 +787,15 @@ class TikTokProvider:
                     )
                 cleaned[str_key] = payload[str_key].strip()
 
-        for bool_key in ("disable_comment", "disable_duet", "disable_stitch", "auto_add_music"):
+        for bool_key in (
+            "disable_comment",
+            "disable_duet",
+            "disable_stitch",
+            "auto_add_music",
+            "brand_content_toggle",
+            "brand_organic_toggle",
+            "is_aigc",
+        ):
             if bool_key in payload and payload[bool_key] is not None:
                 if not isinstance(payload[bool_key], bool):
                     raise SocialAPIError(
@@ -523,11 +806,56 @@ class TikTokProvider:
                     )
                 cleaned[bool_key] = payload[bool_key]
 
+        if cleaned.get("brand_content_toggle") is True and priv_val == "SELF_ONLY":
+            raise SocialAPIError(
+                status_code=422,
+                code="tiktok_branded_content_cannot_be_private",
+                message="TikTok không cho phép bật nội dung thương hiệu trả phí (brand_content_toggle=true) ở chế độ riêng tư SELF_ONLY.",
+                platform=self.platform,
+            )
+
         if "photo_cover_index" in payload and payload["photo_cover_index"] is not None:
             idx = payload["photo_cover_index"]
             if isinstance(idx, bool) or not isinstance(idx, int) or not (0 <= idx <= 34):
                 raise SocialAPIError(422, "invalid_photo_cover_index", "photo_cover_index không hợp lệ.", platform=self.platform)
+            if photo_count > 0 and idx >= photo_count:
+                raise SocialAPIError(
+                    422,
+                    "invalid_photo_cover_index",
+                    f"photo_cover_index ({idx}) vượt quá số lượng ảnh đính kèm ({photo_count}).",
+                    platform=self.platform,
+                )
             cleaned["photo_cover_index"] = idx
+
+        if "video_cover_timestamp_ms" in payload and payload["video_cover_timestamp_ms"] is not None:
+            ts_ms = payload["video_cover_timestamp_ms"]
+            if isinstance(ts_ms, bool) or not isinstance(ts_ms, int) or ts_ms < 0 or ts_ms > 3_600_000:
+                raise SocialAPIError(
+                    422,
+                    "invalid_video_cover_timestamp_ms",
+                    "video_cover_timestamp_ms phải là số nguyên không âm (0..3600000 ms).",
+                    platform=self.platform,
+                )
+            cleaned["video_cover_timestamp_ms"] = ts_ms
+
+        if "media" in payload and payload["media"] is not None:
+            raw_tt_media = payload["media"]
+            if not isinstance(raw_tt_media, list) or len(raw_tt_media) > 35:
+                raise SocialAPIError(422, "invalid_media", "Danh sách media riêng của TikTok tối đa 35 mục.", platform=self.platform)
+            norm_tt_media: list[dict[str, Any]] = []
+            for entry in raw_tt_media:
+                if not isinstance(entry, dict) or not entry.get("bucket") or not entry.get("filename"):
+                    raise SocialAPIError(422, "invalid_media_item", "Mục media TikTok không hợp lệ.", platform=self.platform)
+                norm_item: dict[str, Any] = {
+                    "bucket": str(entry["bucket"]).strip(),
+                    "filename": str(entry["filename"]).strip(),
+                }
+                if isinstance(entry.get("media_kind"), str) and entry["media_kind"] in {"image", "video"}:
+                    norm_item["media_kind"] = entry["media_kind"]
+                if isinstance(entry.get("role"), str) and entry["role"] == "video_cover":
+                    norm_item["role"] = "video_cover"
+                norm_tt_media.append(norm_item)
+            cleaned["media"] = norm_tt_media
 
         return cleaned
 
@@ -541,16 +869,24 @@ class TikTokProvider:
         audit_approved = env_bool("TIKTOK_APP_AUDIT_APPROVED", False)
         verified_prefixes = get_verified_tiktok_prefixes()
 
+        creator_info: dict[str, Any] = {}
         if post_mode == "DIRECT_POST":
             if "video.publish" not in account.granted_scopes:
                 raise SocialAPIError(409, "permission_missing", "Thiếu quyền video.publish trên TikTok.", platform=self.platform)
             if not privacy or privacy not in TIKTOK_PRIVACY_LEVELS:
                 raise SocialAPIError(422, "privacy_required", "Đăng trực tiếp lên TikTok bắt buộc chọn privacy_level.", platform=self.platform)
-            if privacy == "PUBLIC_TO_EVERYONE" and not audit_approved:
+            if privacy != "SELF_ONLY" and not audit_approved:
                 raise SocialAPIError(
                     409,
                     "tiktok_unaudited_public_blocked",
-                    "Ứng dụng TikTok chưa qua audit; không được đăng trực tiếp ở chế độ công khai.",
+                    "Ứng dụng TikTok chưa qua audit; đăng trực tiếp chỉ được phép ở chế độ riêng tư SELF_ONLY.",
+                    platform=self.platform,
+                )
+            if opts.get("brand_content_toggle") is True and privacy == "SELF_ONLY":
+                raise SocialAPIError(
+                    422,
+                    "tiktok_branded_content_cannot_be_private",
+                    "TikTok không cho phép bật brand_content_toggle=true ở chế độ riêng tư SELF_ONLY.",
                     platform=self.platform,
                 )
             creator_info = self.query_creator_info(account.access_token)
@@ -567,12 +903,40 @@ class TikTokProvider:
                 raise SocialAPIError(409, "permission_missing", "Thiếu quyền video.upload trên TikTok.", platform=self.platform)
 
         videos = [m for m in payload.media if m.media_kind == "video"]
-        photos = [m for m in payload.media if m.media_kind == "image"]
+        photos = [m for m in payload.media if m.media_kind == "image" and m.role != "video_cover"]
+
+        if videos and (photos or opts.get("media_urls")):
+            raise SocialAPIError(
+                422,
+                "tiktok_mixed_media_unsupported",
+                "TikTok không hỗ trợ đăng chung video và hình ảnh trong cùng một bài.",
+                platform=self.platform,
+            )
+        if len(videos) > 1:
+            raise SocialAPIError(
+                422,
+                "tiktok_multiple_videos_unsupported",
+                "Mỗi bài đăng TikTok chỉ hỗ trợ tối đa 1 tệp video.",
+                platform=self.platform,
+            )
+
         caption = str(opts.get("caption") or payload.body_text or "").strip()[:2200]
         auth_headers = {"Authorization": f"Bearer {account.access_token.get_secret_value()}"}
 
+        eff_disable_comment = bool(opts.get("disable_comment", False)) or bool(creator_info.get("comment_disabled", False))
+        eff_disable_duet = bool(opts.get("disable_duet", False)) or bool(creator_info.get("duet_disabled", False))
+        eff_disable_stitch = bool(opts.get("disable_stitch", False)) or bool(creator_info.get("stitch_disabled", False))
+
         if videos:
             vid = videos[0]
+            v_ext = Path(vid.filename).suffix.lower()
+            if v_ext not in TIKTOK_VIDEO_EXTENSIONS:
+                raise SocialAPIError(
+                    422,
+                    "tiktok_invalid_video_format",
+                    "TikTok VIDEO chỉ hỗ trợ định dạng .mp4, .webm hoặc .mov.",
+                    platform=self.platform,
+                )
             vid_url = vid.public_url or build_public_media_url(vid.bucket, vid.filename, platform=self.platform)
             if not _url_matches_verified_prefix(vid_url, verified_prefixes):
                 raise SocialAPIError(
@@ -583,14 +947,20 @@ class TikTokProvider:
                 )
             if post_mode == "DIRECT_POST":
                 endpoint = f"{TIKTOK_API_BASE_URL}/v2/post/publish/video/init/"
+                video_post_info: dict[str, Any] = {
+                    "title": caption,
+                    "privacy_level": privacy,
+                    "disable_comment": eff_disable_comment,
+                    "disable_duet": eff_disable_duet,
+                    "disable_stitch": eff_disable_stitch,
+                }
+                if opts.get("video_cover_timestamp_ms") is not None:
+                    video_post_info["video_cover_timestamp_ms"] = int(opts["video_cover_timestamp_ms"])
+                for flag_key in ("brand_content_toggle", "brand_organic_toggle", "is_aigc"):
+                    if opts.get(flag_key) is not None:
+                        video_post_info[flag_key] = bool(opts[flag_key])
                 body: dict[str, Any] = {
-                    "post_info": {
-                        "title": caption,
-                        "privacy_level": privacy,
-                        "disable_comment": bool(opts.get("disable_comment", False)),
-                        "disable_duet": bool(opts.get("disable_duet", False)),
-                        "disable_stitch": bool(opts.get("disable_stitch", False)),
-                    },
+                    "post_info": video_post_info,
                     "source_info": {"source": "PULL_FROM_URL", "video_url": vid_url},
                 }
             else:
@@ -617,6 +987,10 @@ class TikTokProvider:
                         "URL ảnh TikTok không thuộc domain/prefix HTTPS đã xác minh trong TIKTOK_VERIFIED_MEDIA_PREFIXES.",
                         platform=self.platform,
                     )
+            cover_idx = int(opts.get("photo_cover_index", 0))
+            if cover_idx < 0 or cover_idx >= len(photo_urls):
+                cover_idx = 0
+
             endpoint = f"{TIKTOK_API_BASE_URL}/v2/post/publish/content/init/"
             post_info: dict[str, Any] = {
                 "title": str(opts.get("title") or payload.title or "")[:90],
@@ -624,13 +998,16 @@ class TikTokProvider:
             }
             if post_mode == "DIRECT_POST":
                 post_info["privacy_level"] = privacy
-                post_info["disable_comment"] = bool(opts.get("disable_comment", False))
+                post_info["disable_comment"] = eff_disable_comment
                 post_info["auto_add_music"] = bool(opts.get("auto_add_music", True))
+                for flag_key in ("brand_content_toggle", "brand_organic_toggle", "is_aigc"):
+                    if opts.get(flag_key) is not None:
+                        post_info[flag_key] = bool(opts[flag_key])
             body = {
                 "post_info": post_info,
                 "source_info": {
                     "source": "PULL_FROM_URL",
-                    "photo_cover_index": int(opts.get("photo_cover_index", 0)),
+                    "photo_cover_index": cover_idx,
                     "photo_images": photo_urls,
                 },
                 "post_mode": post_mode,
@@ -653,12 +1030,14 @@ class TikTokProvider:
             platform=self.platform,
         )
         err_obj = resp.data.get("error") if isinstance(resp.data.get("error"), dict) else {}
-        err_code = str(err_obj.get("code") or "ok")
+        err_code = str(err_obj.get("code") or "ok").strip()
+        self._check_tiktok_token_error(resp.status_code, err_code)
+
         data = resp.data.get("data") if isinstance(resp.data.get("data"), dict) else {}
         publish_id = str(data.get("publish_id") or "").strip()
 
         if resp.status_code >= 400 or err_code != "ok" or not publish_id:
-            retryable = resp.status_code in {429, 500, 502, 503, 504} or err_code in {"rate_limit_exceeded", "internal_error"}
+            retryable = resp.status_code in {429, 500, 502, 503, 504} or err_code in TIKTOK_TRANSIENT_ERROR_CODES
             return PublishResult(
                 status="failed",
                 retryable=retryable,
@@ -667,8 +1046,101 @@ class TikTokProvider:
                 error_message=redact_sensitive_text(err_obj.get("message") or "TikTok từ chối khởi tạo lệnh đăng bài.", 220),
             )
 
-        # HTTP 200 on init is NEVER considered final published; must poll status/fetch!
+        # HTTP 200 on init is NEVER considered final published; must poll status/fetch or receive signed webhook!
         return PublishResult(status="publishing", provider_publish_id=publish_id)
+
+    def get_post_detail(
+        self,
+        account: SocialAccount,
+        post_id: str,
+        *,
+        tolerate_errors: bool = False,
+    ) -> dict[str, Any]:
+        clean_id = str(post_id or "").strip()
+        if not clean_id:
+            if tolerate_errors:
+                return {}
+            raise SocialAPIError(422, "invalid_post_id", "Mã bài đăng TikTok không hợp lệ.", platform=self.platform)
+        if "video.list" not in account.granted_scopes:
+            if tolerate_errors:
+                return {}
+            raise SocialAPIError(
+                status_code=409,
+                code="permission_missing",
+                message="Tài khoản TikTok chưa được cấp quyền video.list để tra cứu chi tiết bài đăng từ xa.",
+                retryable=False,
+                platform=self.platform,
+            )
+        if account.access_token is None:
+            if tolerate_errors:
+                return {}
+            raise SocialAPIError(409, "token_missing", "Thiếu access token TikTok.", platform=self.platform)
+
+        fields = "id,title,video_description,create_time,share_url,view_count,like_count,share_count"
+        try:
+            resp = safe_provider_json_request(
+                f"{TIKTOK_API_BASE_URL}/v2/video/query/?fields={fields}",
+                method="POST",
+                headers={"Authorization": f"Bearer {account.access_token.get_secret_value()}"},
+                json_body={"filters": {"video_ids": [clean_id]}},
+                allowed_hosts=TIKTOK_ALLOWED_HOSTS,
+                platform=self.platform,
+            )
+        except SocialAPIError:
+            if tolerate_errors:
+                return {}
+            raise
+
+        err_obj = resp.data.get("error") if isinstance(resp.data.get("error"), dict) else {}
+        err_code = str(err_obj.get("code") or "ok").strip()
+        if not tolerate_errors:
+            self._check_tiktok_token_error(resp.status_code, err_code)
+            if resp.status_code == 429 or resp.status_code >= 500 or err_code in TIKTOK_TRANSIENT_ERROR_CODES:
+                raise SocialAPIError(
+                    status_code=502,
+                    code="tiktok_provider_unavailable",
+                    message="TikTok tạm thời quá tải khi truy vấn chi tiết video.",
+                    retryable=True,
+                    platform=self.platform,
+                )
+            if resp.status_code >= 400 or err_code != "ok":
+                raise SocialAPIError(
+                    status_code=502,
+                    code=f"tiktok_{err_code}",
+                    message=redact_sensitive_text(err_obj.get("message") or "Không đọc được chi tiết bài đăng TikTok.", 220),
+                    retryable=False,
+                    platform=self.platform,
+                )
+        elif resp.status_code >= 400 or err_code != "ok":
+            return {}
+
+        data = resp.data.get("data") if isinstance(resp.data.get("data"), dict) else {}
+        videos = data.get("videos") if isinstance(data.get("videos"), list) else []
+        match = next((v for v in videos if isinstance(v, dict) and str(v.get("id") or "") == clean_id), None)
+        if match is None and videos and isinstance(videos[0], dict):
+            match = videos[0]
+        if not match:
+            if tolerate_errors:
+                return {}
+            raise SocialAPIError(
+                status_code=404,
+                code="remote_post_not_found",
+                message="Không tìm thấy bài đăng công khai tương ứng trên TikTok (bài có thể ở chế độ riêng tư SELF_ONLY hoặc đã bị xóa).",
+                retryable=False,
+                platform=self.platform,
+            )
+
+        share_url = str(match.get("share_url") or "").strip() or None
+        return {
+            "id": str(match.get("id") or clean_id),
+            "title": redact_sensitive_text(match.get("title") or match.get("video_description") or "", 200) or None,
+            "type": "video",
+            "status": "published",
+            "external_url": share_url,
+            "create_date": match.get("create_time"),
+            "total_view": int(match["view_count"]) if isinstance(match.get("view_count"), int) else None,
+            "total_share": int(match["share_count"]) if isinstance(match.get("share_count"), int) else None,
+        }
 
     def poll_status(self, account: SocialAccount, provider_id: str) -> PublishResult:
         if account.access_token is None:
@@ -682,11 +1154,13 @@ class TikTokProvider:
             platform=self.platform,
         )
         err_obj = resp.data.get("error") if isinstance(resp.data.get("error"), dict) else {}
-        err_code = str(err_obj.get("code") or "ok")
+        err_code = str(err_obj.get("code") or "ok").strip()
+        self._check_tiktok_token_error(resp.status_code, err_code)
+
         data = resp.data.get("data") if isinstance(resp.data.get("data"), dict) else {}
         status_text = str(data.get("status") or "").upper()
 
-        if resp.status_code >= 500 or resp.status_code == 429:
+        if resp.status_code >= 500 or resp.status_code == 429 or err_code in TIKTOK_TRANSIENT_ERROR_CODES:
             return PublishResult(
                 status="publishing",
                 provider_publish_id=provider_id,
@@ -704,18 +1178,26 @@ class TikTokProvider:
 
         if status_text == "PUBLISH_COMPLETE":
             post_ids = data.get("publicaly_available_post_id") or data.get("publicly_available_post_id") or []
-            ext_id = str(post_ids[0]) if isinstance(post_ids, list) and post_ids else provider_id
+            public_post_id = str(post_ids[0]).strip() if isinstance(post_ids, list) and post_ids and str(post_ids[0]).strip() else None
+            ext_id = public_post_id or provider_id
+            share_url: str | None = None
+            if public_post_id and "video.list" in account.granted_scopes:
+                detail = self.get_post_detail(account, public_post_id, tolerate_errors=True)
+                if isinstance(detail.get("external_url"), str) and detail["external_url"].strip():
+                    share_url = detail["external_url"].strip()
             return PublishResult(
                 status="published",
                 external_post_id=ext_id,
+                external_url=share_url,
                 provider_publish_id=provider_id,
             )
         if status_text == "SEND_TO_USER_INBOX":
             return PublishResult(
                 status="queued_in_inbox",
+                external_post_id=None,
                 provider_publish_id=provider_id,
             )
-        if status_text in {"PROCESSING_UPLOAD", "PROCESSING_DOWNLOAD"}:
+        if status_text in TIKTOK_PROCESSING_STATUSES:
             return PublishResult(
                 status="publishing",
                 provider_publish_id=provider_id,
@@ -738,10 +1220,58 @@ class TikTokProvider:
                 message="Ứng dụng TikTok chưa được cấp quyền video.manage để chỉnh sửa bài đăng.",
                 retryable=False,
             )
+        if account.access_token is None:
+            return ActionResult(status="failed", code="token_missing", message="Thiếu access token TikTok.")
+
+        opts = payload.platform_options or {}
+        caption = str(opts.get("caption") or payload.body_text or "").strip()[:2200]
+        edit_body: dict[str, Any] = {
+            "video_id": post_id,
+            "title": caption,
+        }
+        if opts.get("privacy_level") and str(opts["privacy_level"]).upper() in TIKTOK_PRIVACY_LEVELS:
+            priv = str(opts["privacy_level"]).upper()
+            if priv != "SELF_ONLY" and not env_bool("TIKTOK_APP_AUDIT_APPROVED", False):
+                return ActionResult(
+                    status="failed",
+                    code="tiktok_unaudited_public_blocked",
+                    message="Ứng dụng TikTok chưa qua audit; không thể đổi chế độ hiển thị sang công khai.",
+                    retryable=False,
+                )
+            edit_body["privacy_level"] = priv
+
+        resp = safe_provider_json_request(
+            f"{TIKTOK_API_BASE_URL}/v2/post/manage/video/edit/",
+            method="POST",
+            headers={"Authorization": f"Bearer {account.access_token.get_secret_value()}"},
+            json_body=edit_body,
+            allowed_hosts=TIKTOK_ALLOWED_HOSTS,
+            platform=self.platform,
+        )
+        err_obj = resp.data.get("error") if isinstance(resp.data.get("error"), dict) else {}
+        err_code = str(err_obj.get("code") or "ok").strip()
+        self._check_tiktok_token_error(resp.status_code, err_code)
+
+        if resp.status_code == 429 or resp.status_code >= 500 or err_code in TIKTOK_TRANSIENT_ERROR_CODES:
+            return ActionResult(
+                status="failed",
+                code=f"tiktok_{err_code}",
+                message="TikTok tạm thời quá tải khi cập nhật bài đăng.",
+                retryable=True,
+            )
+        if resp.status_code < 400 and err_code == "ok":
+            return ActionResult(status="succeeded", code="updated", message="Đã cập nhật bài đăng trên TikTok.")
+        if resp.status_code in {403, 404, 405} or err_code in {"scope_not_authorized", "permission_denied", "not_found"}:
+            return ActionResult(
+                status="manual_required",
+                code="manual_required",
+                message="TikTok yêu cầu chỉnh sửa thủ công trong ứng dụng TikTok cho bài đăng này.",
+                retryable=False,
+            )
         return ActionResult(
-            status="manual_required",
-            code="manual_required",
-            message="Hãy chỉnh sửa trực tiếp bài đăng trong ứng dụng TikTok.",
+            status="failed",
+            code=f"tiktok_{err_code}",
+            message=redact_sensitive_text(err_obj.get("message") or "TikTok không cho phép chỉnh sửa bài đăng.", 220),
             retryable=False,
         )
 
@@ -753,9 +1283,119 @@ class TikTokProvider:
                 message="Ứng dụng TikTok chưa được cấp quyền video.manage để xóa bài qua API; hãy xóa trực tiếp trong ứng dụng TikTok.",
                 retryable=False,
             )
+        if account.access_token is None:
+            return ActionResult(status="failed", code="token_missing", message="Thiếu access token TikTok.")
+
+        resp = safe_provider_json_request(
+            f"{TIKTOK_API_BASE_URL}/v2/post/manage/video/delete/",
+            method="POST",
+            headers={"Authorization": f"Bearer {account.access_token.get_secret_value()}"},
+            json_body={"video_id": post_id},
+            allowed_hosts=TIKTOK_ALLOWED_HOSTS,
+            platform=self.platform,
+        )
+        err_obj = resp.data.get("error") if isinstance(resp.data.get("error"), dict) else {}
+        err_code = str(err_obj.get("code") or "ok").strip()
+        self._check_tiktok_token_error(resp.status_code, err_code)
+
+        if resp.status_code == 429 or resp.status_code >= 500 or err_code in TIKTOK_TRANSIENT_ERROR_CODES:
+            return ActionResult(
+                status="failed",
+                code=f"tiktok_{err_code}",
+                message="TikTok tạm thời quá tải khi xóa bài đăng.",
+                retryable=True,
+            )
+        if resp.status_code < 400 and err_code == "ok":
+            return ActionResult(status="succeeded", code="deleted", message="Đã xóa bài đăng trên TikTok.")
+        if resp.status_code in {403, 404, 405} or err_code in {"scope_not_authorized", "permission_denied", "not_found"}:
+            return ActionResult(
+                status="manual_required",
+                code="manual_required",
+                message="TikTok yêu cầu xác nhận xóa bài trực tiếp trong ứng dụng TikTok.",
+                retryable=False,
+            )
         return ActionResult(
-            status="manual_required",
-            code="manual_required",
-            message="Hãy xác nhận xóa bài trực tiếp trong ứng dụng TikTok.",
+            status="failed",
+            code=f"tiktok_{err_code}",
+            message=redact_sensitive_text(err_obj.get("message") or "Không xóa được bài đăng TikTok.", 220),
             retryable=False,
         )
+
+    def list_posts(
+        self,
+        account: SocialAccount,
+        *,
+        offset: int = 0,
+        limit: int = 10,
+        article_type: str = "normal",
+    ) -> dict[str, Any]:
+        if "video.list" not in account.granted_scopes:
+            raise SocialAPIError(
+                status_code=409,
+                code="permission_missing",
+                message="Ứng dụng TikTok chưa được cấp quyền video.list để đọc danh sách video công khai.",
+                retryable=False,
+                platform=self.platform,
+            )
+        if account.access_token is None:
+            raise SocialAPIError(409, "token_missing", "Thiếu access token TikTok.", platform=self.platform)
+        clean_limit = max(1, min(20, int(limit)))
+        body: dict[str, Any] = {"max_count": clean_limit}
+        if int(offset) > 0:
+            body["cursor"] = int(offset)
+        fields = "id,title,video_description,create_time,share_url,view_count,like_count,share_count"
+        resp = safe_provider_json_request(
+            f"{TIKTOK_API_BASE_URL}/v2/video/list/?fields={fields}",
+            method="POST",
+            headers={"Authorization": f"Bearer {account.access_token.get_secret_value()}"},
+            json_body=body,
+            allowed_hosts=TIKTOK_ALLOWED_HOSTS,
+            platform=self.platform,
+        )
+        err_obj = resp.data.get("error") if isinstance(resp.data.get("error"), dict) else {}
+        err_code = str(err_obj.get("code") or "ok").strip()
+        self._check_tiktok_token_error(resp.status_code, err_code)
+
+        if resp.status_code == 429 or resp.status_code >= 500 or err_code in TIKTOK_TRANSIENT_ERROR_CODES:
+            raise SocialAPIError(
+                status_code=502,
+                code="tiktok_provider_unavailable",
+                message="TikTok tạm thời quá tải khi tải danh sách video.",
+                retryable=True,
+                platform=self.platform,
+            )
+        if err_code != "ok":
+            raise SocialAPIError(
+                status_code=502,
+                code=f"tiktok_{err_code}",
+                message=redact_sensitive_text(err_obj.get("message") or "Không tải được danh sách video TikTok.", 220),
+                retryable=False,
+                platform=self.platform,
+            )
+        data = resp.data.get("data") if isinstance(resp.data.get("data"), dict) else {}
+        raw_videos = data.get("videos") if isinstance(data.get("videos"), list) else []
+        items: list[dict[str, Any]] = []
+        for v in raw_videos[:clean_limit]:
+            if not isinstance(v, dict) or not v.get("id"):
+                continue
+            items.append(
+                {
+                    "id": str(v["id"]),
+                    "title": redact_sensitive_text(v.get("title") or v.get("video_description") or "", 200) or None,
+                    "type": "video",
+                    "status": "published",
+                    "external_url": str(v.get("share_url") or "").strip() or None,
+                    "create_date": v.get("create_time"),
+                    "total_view": int(v["view_count"]) if isinstance(v.get("view_count"), int) else None,
+                    "total_share": int(v["share_count"]) if isinstance(v.get("share_count"), int) else None,
+                }
+            )
+        return {
+            "platform": self.platform,
+            "offset": max(0, int(offset)),
+            "limit": clean_limit,
+            "has_more": bool(data.get("has_more")),
+            "next_cursor": data.get("cursor"),
+            "total": len(items),
+            "items": items,
+        }

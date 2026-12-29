@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { PublicVisitTracker } from "@/components/PublicVisitTracker";
 import { getPublicLanguage } from "@/lib/language";
 import "./globals.css";
 import "@/styles/public-forms.css";
@@ -26,7 +27,10 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
         <link rel="stylesheet" href="/css/public-mobile.css" />
         <link rel="stylesheet" href="/css/public-contact.css" />
       </head>
-      <body>{children}</body>
+      <body>
+        <PublicVisitTracker />
+        {children}
+      </body>
     </html>
   );
 }

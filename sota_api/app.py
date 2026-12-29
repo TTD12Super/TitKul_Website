@@ -1,18 +1,25 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import calendar
+from concurrent.futures import ThreadPoolExecutor
+import copy
 import html
 import hashlib
 import hmac
 import inspect
 import io
+import ipaddress
 import json
 import math
+import mimetypes
 import os
+import queue
 import re
 import secrets
 import smtplib
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -27,8 +34,9 @@ from email.message import EmailMessage
 from html.parser import HTMLParser
 from pathlib import Path
 from threading import Lock
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
+import anyio.to_thread
 import pymysql
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile, status
@@ -36,6 +44,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 from pymysql.cursors import DictCursor
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.responses import HTMLResponse, StreamingResponse
 from elfinder_api import create_elfinder_router
@@ -52,13 +61,24 @@ from smtp_service import (
     save_smtp_settings,
     send_individual_emails,
 )
+from social_media_storage import (
+    R2StorageConfigurationError,
+    R2StorageUploadError,
+    build_r2_public_media_url,
+    ensure_16x9_image_bytes,
+    get_r2_storage_config,
+    upload_media_to_r2,
+)
+import thumb_service as _thumb_service
 from thumb_service import (
     ALL_THUMB_BUCKETS,
+    IMAGE_PROCESS_SEMAPHORE,
     PRIVATE_THUMB_BUCKETS,
     THUMB_IMAGE_EXTENSIONS,
     THUMB_OUTPUT_FORMATS,
     build_thumb_cache_key,
     if_none_match_matches,
+    image_process_guard,
     lstat_regular_file,
     parse_thumb_spec,
     parse_watermark_query,
@@ -66,6 +86,7 @@ from thumb_service import (
     read_regular_file_nofollow,
     render_thumbnail_bytes,
     resolve_thumb_cache_dir,
+    thumb_singleflight_lock,
     write_cached_thumb_bytes,
 )
 from module_config import NEWS_CONFIG, PRODUCT_CONFIG, SEOPAGE_CONFIG, build_admin_module_config
@@ -112,6 +133,126 @@ EMAIL_RATE_LOCK = Lock()
 EMAIL_RATE_LOG: dict[int, list[float]] = {}
 RESET_RATE_LOCK = Lock()
 RESET_RATE_LOG: dict[str, list[float]] = {}
+LOGIN_BURST_LOCK = Lock()
+LOGIN_BURST_LOG: dict[str, list[float]] = {}
+
+_INITIAL_IMAGE_PROCESS_SEMAPHORE = IMAGE_PROCESS_SEMAPHORE
+
+
+def _parse_positive_int_env(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return default
+
+
+def _parse_non_negative_int_env(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return default
+
+
+def _parse_positive_float_env(name: str, default: float) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+        return val if val > 0 else default
+    except ValueError:
+        return default
+
+
+def _active_image_semaphore() -> threading.BoundedSemaphore:
+    if IMAGE_PROCESS_SEMAPHORE is not _INITIAL_IMAGE_PROCESS_SEMAPHORE:
+        return IMAGE_PROCESS_SEMAPHORE
+    return _thumb_service.IMAGE_PROCESS_SEMAPHORE
+
+
+HEAVY_TASK_EXECUTOR = ThreadPoolExecutor(
+    max_workers=_parse_positive_int_env("SOTA_HEAVY_POOL_WORKERS", 6),
+    thread_name_prefix="sota-heavy",
+)
+HEAVY_AI_SEMAPHORE = threading.BoundedSemaphore(_parse_positive_int_env("SOTA_HEAVY_AI_CONCURRENCY", 4))
+HEAVY_IO_SEMAPHORE = threading.BoundedSemaphore(_parse_positive_int_env("SOTA_HEAVY_IO_CONCURRENCY", 6))
+
+LOGIN_CRYPTO_SEMAPHORE = threading.BoundedSemaphore(_parse_positive_int_env("SOTA_LOGIN_CONCURRENCY", 4))
+LOGIN_CRYPTO_TIMEOUT_SECONDS = _parse_positive_float_env("SOTA_LOGIN_CRYPTO_TIMEOUT", 5.0)
+LOGIN_CRYPTO_BUSY_DETAIL = "Máy chủ đang xử lý nhiều yêu cầu đăng nhập, vui lòng thử lại sau"
+LOGIN_TASK_EXECUTOR = ThreadPoolExecutor(
+    max_workers=max(8, _parse_positive_int_env("SOTA_LOGIN_CONCURRENCY", 4)),
+    thread_name_prefix="sota-login",
+)
+_LOGIN_CRYPTO_LOCAL = threading.local()
+
+
+async def _acquire_semaphore_async(
+    semaphore: threading.BoundedSemaphore,
+    timeout_sec: float,
+    busy_detail: str,
+    *,
+    busy_status_code: int = 503,
+) -> None:
+    if semaphore.acquire(blocking=False):
+        return
+    deadline = time.monotonic() + max(0.0, timeout_sec)
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise HTTPException(status_code=busy_status_code, detail=busy_detail)
+        await asyncio.sleep(min(0.01, max(0.001, remaining)))
+        if semaphore.acquire(blocking=False):
+            return
+
+
+async def run_in_heavy_pool(
+    semaphore: threading.BoundedSemaphore,
+    timeout_sec: float,
+    busy_detail: str,
+    fn: Callable[..., Any],
+    *args: Any,
+    busy_status_code: int = 503,
+    executor: ThreadPoolExecutor | None = None,
+    mark_local: threading.local | None = None,
+) -> Any:
+    await _acquire_semaphore_async(
+        semaphore,
+        timeout_sec,
+        busy_detail,
+        busy_status_code=busy_status_code,
+    )
+    target_executor = executor if executor is not None else HEAVY_TASK_EXECUTOR
+    sem_id = id(semaphore)
+
+    def _worker() -> Any:
+        held_set: set[int] | None = None
+        if mark_local is not None:
+            held_set = getattr(mark_local, "held", None)
+            if held_set is None:
+                held_set = set()
+                mark_local.held = held_set
+            held_set.add(sem_id)
+        try:
+            return fn(*args)
+        finally:
+            if held_set is not None:
+                held_set.discard(sem_id)
+            semaphore.release()
+
+    loop = asyncio.get_running_loop()
+    try:
+        fut = loop.run_in_executor(target_executor, _worker)
+    except BaseException:
+        semaphore.release()
+        raise
+    return await fut
 
 
 class RequestBodyLimitMiddleware:
@@ -174,7 +315,12 @@ class RequestBodyLimitMiddleware:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     validate_runtime_config()
-    yield
+    tokens = _parse_positive_int_env("SOTA_THREADPOOL_TOKENS", 64)
+    anyio.to_thread.current_default_thread_limiter().total_tokens = tokens
+    try:
+        yield
+    finally:
+        reset_db_pool()
 
 
 app = FastAPI(
@@ -229,7 +375,8 @@ async def security_headers(request: Request, call_next):
         ))
     ):
         try:
-            clear_cache_files()
+            clear_thumbs = request.url.path.startswith("/api/photos/static/watermark")
+            await run_in_threadpool(clear_cache_files, clear_thumbs)
         except (OSError, HTTPException, RuntimeError):
             pass
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -343,13 +490,200 @@ def db_connect() -> pymysql.Connection:
     )
 
 
+SOTA_DB_IDLE_PING_SECONDS = 10.0
+_ORIGINAL_SOTA_DB_CONNECT = db_connect
+_ORIGINAL_SOTA_PYMYSQL_CONNECT = pymysql.connect
+
+
+def _is_sota_db_conn_open(conn: Any) -> bool:
+    if bool(getattr(conn, "_closed", False)):
+        return False
+    try:
+        return bool(getattr(conn, "open", True))
+    except AttributeError:
+        return True
+
+
+def _is_poolable_sota_db_conn(conn: Any) -> bool:
+    return isinstance(conn, pymysql.connections.Connection) or bool(getattr(conn, "_poolable", False))
+
+
+def _safe_close_sota_db_conn(conn: Any) -> None:
+    try:
+        conn.close()
+    except Exception:
+        pass
+
+
+class _BoundedSotaMySQLPool:
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._idle: queue.LifoQueue[tuple[Any, float, int]] = queue.LifoQueue()
+        self._total = 0
+        self._generation = 0
+        self._signature: tuple[Any, ...] | None = None
+
+    def _config(self) -> tuple[int, int, float]:
+        pool_size = _parse_positive_int_env("DB_POOL_SIZE", 20)
+        max_overflow = _parse_non_negative_int_env("DB_MAX_OVERFLOW", 10)
+        pool_timeout = _parse_positive_float_env("DB_POOL_TIMEOUT", 10.0)
+        return pool_size, max_overflow, pool_timeout
+
+    def _current_signature(self, pool_size: int, max_overflow: int) -> tuple[Any, ...]:
+        return (
+            env("DB_HOST"),
+            env("DB_PORT", "3306"),
+            env("DB_NAME"),
+            env("DB_USER"),
+            pool_size,
+            max_overflow,
+            id(db_connect),
+            id(pymysql.connect),
+        )
+
+    def _drain_idle_locked(self) -> list[Any]:
+        drained: list[Any] = []
+        while True:
+            try:
+                conn, _, _ = self._idle.get_nowait()
+            except queue.Empty:
+                break
+            drained.append(conn)
+        if drained:
+            self._total = max(0, self._total - len(drained))
+        self._generation += 1
+        self._cond.notify_all()
+        return drained
+
+    def reset(self) -> None:
+        with self._cond:
+            drained = self._drain_idle_locked()
+            self._signature = None
+        for conn in drained:
+            _safe_close_sota_db_conn(conn)
+
+    def stats(self) -> dict[str, int]:
+        pool_size, max_overflow, _ = self._config()
+        with self._cond:
+            idle = self._idle.qsize()
+            total = self._total
+        return {
+            "pool_size": pool_size,
+            "max_overflow": max_overflow,
+            "max_total": pool_size + max_overflow,
+            "total": total,
+            "idle": idle,
+            "active": max(0, total - idle),
+        }
+
+    def acquire(self) -> tuple[Any, int]:
+        pool_size, max_overflow, pool_timeout = self._config()
+        max_total = pool_size + max_overflow
+        deadline = time.monotonic() + pool_timeout
+
+        while True:
+            stale_to_close: list[Any] = []
+            candidate: tuple[Any, float, int] | None = None
+            create_gen: int | None = None
+
+            with self._cond:
+                sig = self._current_signature(pool_size, max_overflow)
+                if self._signature is not None and self._signature != sig:
+                    stale_to_close = self._drain_idle_locked()
+                self._signature = sig
+
+                try:
+                    candidate = self._idle.get_nowait()
+                except queue.Empty:
+                    if self._total < max_total:
+                        self._total += 1
+                        create_gen = self._generation
+                    else:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            for old_conn in stale_to_close:
+                                _safe_close_sota_db_conn(old_conn)
+                            raise HTTPException(
+                                status_code=503,
+                                detail="Máy chủ CSDL đang bận, vui lòng thử lại",
+                            )
+                        self._cond.wait(timeout=remaining)
+
+            for old_conn in stale_to_close:
+                _safe_close_sota_db_conn(old_conn)
+
+            if candidate is not None:
+                conn, returned_at, gen = candidate
+                if not _is_sota_db_conn_open(conn):
+                    _safe_close_sota_db_conn(conn)
+                    with self._cond:
+                        self._total = max(0, self._total - 1)
+                        self._cond.notify()
+                    continue
+                if (time.monotonic() - returned_at) > SOTA_DB_IDLE_PING_SECONDS:
+                    try:
+                        conn.ping(reconnect=False)
+                    except BaseException:
+                        _safe_close_sota_db_conn(conn)
+                        with self._cond:
+                            self._total = max(0, self._total - 1)
+                            self._cond.notify()
+                        continue
+                return conn, gen
+
+            if create_gen is not None:
+                try:
+                    conn = db_connect()
+                except BaseException:
+                    with self._cond:
+                        self._total = max(0, self._total - 1)
+                        self._cond.notify()
+                    raise
+                return conn, create_gen
+
+    def release(self, conn: Any, gen: int, *, discard: bool = False) -> None:
+        should_discard = discard or not _is_poolable_sota_db_conn(conn) or not _is_sota_db_conn_open(conn)
+        if not should_discard:
+            try:
+                conn.rollback()
+            except BaseException:
+                should_discard = True
+
+        pool_size, _, _ = self._config()
+        close_conn = False
+        with self._cond:
+            if not should_discard and gen == self._generation and self._idle.qsize() < pool_size:
+                self._idle.put_nowait((conn, time.monotonic(), gen))
+                self._cond.notify()
+            else:
+                self._total = max(0, self._total - 1)
+                self._cond.notify()
+                close_conn = True
+
+        if close_conn:
+            _safe_close_sota_db_conn(conn)
+
+
+_SOTA_DB_POOL = _BoundedSotaMySQLPool()
+
+
+def reset_db_pool() -> None:
+    _SOTA_DB_POOL.reset()
+
+
 @contextmanager
 def connection() -> Iterator[pymysql.Connection]:
-    conn = db_connect()
+    conn, gen = _SOTA_DB_POOL.acquire()
+    discard = False
     try:
         yield conn
+    except (pymysql.MySQLError, OSError, EOFError):
+        discard = True
+        raise
+    except HTTPException:
+        raise
     finally:
-        conn.close()
+        _SOTA_DB_POOL.release(conn, gen, discard=discard)
 
 
 def table_name(resource: str) -> str:
@@ -398,13 +732,38 @@ def env_bool(name: str, default: bool = False) -> bool:
     return value in {"1", "true", "yes", "on"}
 
 
+_TABLE_COLUMNS_CACHE: dict[str, tuple[float, list[str], str | None]] = {}
+_TABLE_COLUMNS_CACHE_LOCK = Lock()
+_TABLE_COLUMNS_TTL_SECONDS = 300.0
+
+
 def table_columns(conn: pymysql.Connection, table: str) -> tuple[list[str], str | None]:
+    now = time.monotonic()
+    with _TABLE_COLUMNS_CACHE_LOCK:
+        cached = _TABLE_COLUMNS_CACHE.get(table)
+        if cached is not None and (now - cached[0]) < _TABLE_COLUMNS_TTL_SECONDS:
+            return list(cached[1]), cached[2]
     with conn.cursor() as cur:
         cur.execute(f"SHOW COLUMNS FROM `{table}`")
         rows = cur.fetchall()
     columns = [row["Field"] for row in rows]
     primary = next((row["Field"] for row in rows if row["Key"] == "PRI"), None)
-    return columns, primary
+    with _TABLE_COLUMNS_CACHE_LOCK:
+        if len(_TABLE_COLUMNS_CACHE) > 256:
+            _TABLE_COLUMNS_CACHE.clear()
+        _TABLE_COLUMNS_CACHE[table] = (now, columns, primary)
+    return list(columns), primary
+
+
+def _prune_rate_log(store: dict[Any, list[float]], now: float, window_seconds: float, *, max_keys: int = 4096) -> None:
+    if len(store) <= 64:
+        return
+    expired_keys = [k for k, stamps in store.items() if not stamps or (now - stamps[-1]) >= window_seconds]
+    for k in expired_keys:
+        store.pop(k, None)
+    if len(store) >= max_keys:
+        oldest_key = min(store, key=lambda k: store[k][-1] if store[k] else 0.0)
+        store.pop(oldest_key, None)
 
 
 def json_safe(value: Any) -> Any:
@@ -631,9 +990,53 @@ def health_db() -> dict[str, Any]:
 PASSWORD_ITERATIONS = 600_000
 
 
+@contextmanager
+def login_crypto_guard(timeout_sec: float | None = None) -> Iterator[None]:
+    sem = LOGIN_CRYPTO_SEMAPHORE
+    held: set[int] | None = getattr(_LOGIN_CRYPTO_LOCAL, "held", None)
+    if held is None:
+        held = set()
+        _LOGIN_CRYPTO_LOCAL.held = held
+    sem_id = id(sem)
+    if sem_id in held:
+        yield
+        return
+    wait_timeout = (
+        _parse_positive_float_env("SOTA_LOGIN_CRYPTO_TIMEOUT", LOGIN_CRYPTO_TIMEOUT_SECONDS)
+        if timeout_sec is None
+        else timeout_sec
+    )
+    if not sem.acquire(timeout=wait_timeout):
+        raise HTTPException(status_code=503, detail=LOGIN_CRYPTO_BUSY_DETAIL)
+    held.add(sem_id)
+    try:
+        yield
+    finally:
+        held.discard(sem_id)
+        sem.release()
+
+
+def enforce_login_burst_rate_limit(ip: str) -> None:
+    limit = _parse_positive_int_env("SOTA_LOGIN_BURST_PER_MINUTE", 20)
+    now = time.monotonic()
+    window = 60.0
+    with LOGIN_BURST_LOCK:
+        _prune_rate_log(LOGIN_BURST_LOG, now, window)
+        recent = [ts for ts in LOGIN_BURST_LOG.get(ip, []) if (now - ts) < window]
+        if len(recent) >= limit:
+            LOGIN_BURST_LOG[ip] = recent
+            raise HTTPException(
+                status_code=429,
+                detail="Quá nhiều yêu cầu đăng nhập từ địa chỉ IP này, vui lòng thử lại sau",
+            )
+        recent.append(now)
+        LOGIN_BURST_LOG[ip] = recent
+
+
 def hash_password_v2(password: str, salt: bytes | None = None) -> str:
     salt = salt or secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, PASSWORD_ITERATIONS, dklen=32)
+    with login_crypto_guard():
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, PASSWORD_ITERATIONS, dklen=32)
     return f"pbkdf2_sha256${PASSWORD_ITERATIONS}${salt.hex()}${digest.hex()}"
 
 
@@ -647,102 +1050,153 @@ def verify_password_v2(password: str, stored: str) -> bool:
         expected = bytes.fromhex(digest_text)
         if len(salt) != 16 or len(expected) != 32:
             return False
-        actual = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations, dklen=32)
-        return hmac.compare_digest(actual, expected)
     except (ValueError, TypeError):
         return False
+    with login_crypto_guard():
+        actual = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations, dklen=32)
+    return hmac.compare_digest(actual, expected)
+
+
+def _resolve_sota_client_ip(request: Request) -> str:
+    peer_raw = request.client.host if request.client and request.client.host else ""
+    if not peer_raw:
+        return "unknown"
+    trusted = {"127.0.0.1", "::1", "localhost"} | {
+        item.strip() for item in env("SOTA_TRUSTED_PROXIES").split(",") if item.strip()
+    }
+    def _norm(raw_val: str) -> str | None:
+        cand = raw_val.strip()
+        if not cand:
+            return None
+        if cand.startswith("[") and "]" in cand:
+            cand = cand[1:cand.index("]")]
+        elif cand.count(":") == 1 and "." in cand:
+            cand = cand.split(":", 1)[0]
+        try:
+            parsed = ipaddress.ip_address(cand)
+        except ValueError:
+            return None
+        if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
+            return str(parsed.ipv4_mapped)
+        return str(parsed)
+
+    peer_norm = _norm(peer_raw) or peer_raw
+    if peer_norm in trusted or peer_raw in trusted:
+        for hdr in ("cf-connecting-ip", "x-forwarded-for", "x-real-ip"):
+            raw_hdr = request.headers.get(hdr, "")
+            if not raw_hdr:
+                continue
+            for part in raw_hdr.split(","):
+                valid_ip = _norm(part)
+                if valid_ip:
+                    return valid_ip
+    return peer_norm
 
 
 @app.post("/api/auth/login")
-def login(payload: LoginRequest, request: Request, response: Response) -> dict[str, Any]:
+async def login(payload: LoginRequest, request: Request, response: Response) -> dict[str, Any]:
     secret, salt = env("SOTA_LEGACY_SECRET"), env("SOTA_LEGACY_SALT")
     if len(env("JWT_SECRET")) < 32:
         raise HTTPException(status_code=503, detail="JWT_SECRET cần có ít nhất 32 ký tự")
 
-    ip = request.client.host if request.client else "unknown"
-    now = int(time.time())
-    limit = int(env("SOTA_LOGIN_ATTEMPT", "5"))
-    delay = int(env("SOTA_LOGIN_DELAY", "900"))
-    with connection() as conn, conn.cursor() as cur:
-        user_table, limit_table, log_table = table_name("user"), table_name("user_limit"), table_name("user_log")
-        user_columns, _ = table_columns(conn, user_table)
-        if not (secret and salt) and "password_hash_v2" not in user_columns:
-            raise HTTPException(status_code=503, detail="Chưa có hash hiện đại hoặc khóa legacy ổn định để xác minh mật khẩu")
-        cur.execute(
-            f"SELECT id,login_attempts,locked_time FROM `{limit_table}` WHERE login_ip=%s ORDER BY id DESC LIMIT 1",
-            (ip,),
-        )
-        attempt_row = cur.fetchone()
-        if attempt_row and int(attempt_row["locked_time"] or 0) and now - int(attempt_row["locked_time"]) <= delay:
-            raise HTTPException(status_code=429, detail="Tài khoản/IP đang tạm khóa đăng nhập")
-        if attempt_row and int(attempt_row["locked_time"] or 0) and now - int(attempt_row["locked_time"]) > delay:
-            cur.execute(
-                f"UPDATE `{limit_table}` SET login_attempts=0,attempt_time=%s,locked_time=0 WHERE id=%s",
-                (now, attempt_row["id"]),
-            )
+    ip = _resolve_sota_client_ip(request)
+    enforce_login_burst_rate_limit(ip)
 
-        password_v2_column = ",password_hash_v2" if "password_hash_v2" in user_columns else ""
-        cur.execute(
-            f"SELECT id,username,password,role,quyen,hienthi{password_v2_column} FROM `{user_table}` WHERE username=%s AND hienthi>0 LIMIT 1",
-            (payload.username,),
-        )
-        user = cur.fetchone()
-        valid = False
-        used_legacy_hash = False
-        if user:
-            stored_v2 = str(user.get("password_hash_v2") or "") if "password_hash_v2" in user_columns else ""
-            if stored_v2:
-                valid = verify_password_v2(payload.password, stored_v2)
-            elif secret and salt:
-                computed = hashlib.md5((secret + payload.password + salt).encode()).hexdigest()
-                valid = hmac.compare_digest(str(user["password"] or ""), computed)
-                used_legacy_hash = valid
-            else:
-                # Do not distinguish an unupgraded account from an unknown username.
-                valid = False
-        if valid and int(user.get("role") or 0) != 3:
-            # Do not issue an API session to a non-admin Sota account.
-            valid = False
-        if not valid:
-            if attempt_row:
-                tries = int(attempt_row["login_attempts"] or 0) + 1
-                locked = now if tries >= limit else int(attempt_row["locked_time"] or 0)
+    def _login_sync() -> tuple[dict[str, Any], str, str]:
+        now = int(time.time())
+        limit = int(env("SOTA_LOGIN_ATTEMPT", "5"))
+        delay = int(env("SOTA_LOGIN_DELAY", "900"))
+        with connection() as conn, conn.cursor() as cur:
+            user_table, limit_table, log_table = table_name("user"), table_name("user_limit"), table_name("user_log")
+            user_columns, _ = table_columns(conn, user_table)
+            if not (secret and salt) and "password_hash_v2" not in user_columns:
+                raise HTTPException(status_code=503, detail="Chưa có hash hiện đại hoặc khóa legacy ổn định để xác minh mật khẩu")
+            cur.execute(
+                f"SELECT id,login_attempts,locked_time FROM `{limit_table}` WHERE login_ip=%s ORDER BY id DESC LIMIT 1",
+                (ip,),
+            )
+            attempt_row = cur.fetchone()
+            if attempt_row and int(attempt_row["locked_time"] or 0) and now - int(attempt_row["locked_time"]) <= delay:
+                raise HTTPException(status_code=429, detail="Tài khoản/IP đang tạm khóa đăng nhập")
+            if attempt_row and int(attempt_row["locked_time"] or 0) and now - int(attempt_row["locked_time"]) > delay:
                 cur.execute(
-                    f"UPDATE `{limit_table}` SET login_attempts=%s,attempt_time=%s,locked_time=%s WHERE id=%s",
-                    (tries, now, locked, attempt_row["id"]),
+                    f"UPDATE `{limit_table}` SET login_attempts=0,attempt_time=%s,locked_time=0 WHERE id=%s",
+                    (now, attempt_row["id"]),
                 )
-            else:
+
+            password_v2_column = ",password_hash_v2" if "password_hash_v2" in user_columns else ""
+            cur.execute(
+                f"SELECT id,username,password,role,quyen,hienthi{password_v2_column} FROM `{user_table}` WHERE username=%s AND hienthi>0 LIMIT 1",
+                (payload.username,),
+            )
+            user = cur.fetchone()
+            valid = False
+            used_legacy_hash = False
+            if user:
+                stored_v2 = str(user.get("password_hash_v2") or "") if "password_hash_v2" in user_columns else ""
+                if stored_v2:
+                    valid = verify_password_v2(payload.password, stored_v2)
+                elif secret and salt:
+                    computed = hashlib.md5((secret + payload.password + salt).encode()).hexdigest()
+                    valid = hmac.compare_digest(str(user["password"] or ""), computed)
+                    used_legacy_hash = valid
+                else:
+                    # Do not distinguish an unupgraded account from an unknown username.
+                    valid = False
+            if valid and int(user.get("role") or 0) != 3:
+                # Do not issue an API session to a non-admin Sota account.
+                valid = False
+            if not valid:
+                if attempt_row:
+                    tries = int(attempt_row["login_attempts"] or 0) + 1
+                    locked = now if tries >= limit else int(attempt_row["locked_time"] or 0)
+                    cur.execute(
+                        f"UPDATE `{limit_table}` SET login_attempts=%s,attempt_time=%s,locked_time=%s WHERE id=%s",
+                        (tries, now, locked, attempt_row["id"]),
+                    )
+                else:
+                    cur.execute(
+                        f"INSERT INTO `{limit_table}` (login_ip,login_attempts,attempt_time,locked_time) VALUES (%s,1,%s,0)",
+                        (ip, now),
+                    )
+                conn.commit()
+                raise HTTPException(status_code=401, detail="Sai tên đăng nhập hoặc mật khẩu")
+
+            session_hash = secrets.token_hex(16)
+            user_token = secrets.token_hex(16)
+            update_password_v2 = (
+                ",password_hash_v2=%s" if used_legacy_hash and "password_hash_v2" in user_columns else ""
+            )
+            update_values: list[Any] = [session_hash, now, user_token, session_hash]
+            if update_password_v2:
+                update_values.append(hash_password_v2(payload.password))
+            update_values.append(user["id"])
+            cur.execute(
+                f"UPDATE `{user_table}` SET login_session=%s,lastlogin=%s,user_token=%s,quyen=%s{update_password_v2} WHERE id=%s",
+                update_values,
+            )
+            agent = request.headers.get("user-agent", "")[:255]
+            cur.execute(
+                f"INSERT INTO `{log_table}` (id_user,ip,timelog,user_agent) VALUES (%s,%s,%s,%s)",
+                (user["id"], ip, now, agent),
+            )
+            if attempt_row:
                 cur.execute(
-                    f"INSERT INTO `{limit_table}` (login_ip,login_attempts,attempt_time,locked_time) VALUES (%s,1,%s,0)",
-                    (ip, now),
+                    f"UPDATE `{limit_table}` SET login_attempts=0,locked_time=0,attempt_time=%s WHERE id=%s",
+                    (now, attempt_row["id"]),
                 )
             conn.commit()
-            raise HTTPException(status_code=401, detail="Sai tên đăng nhập hoặc mật khẩu")
+            return user, session_hash, user_token
 
-        session_hash = secrets.token_hex(16)
-        user_token = secrets.token_hex(16)
-        update_password_v2 = (
-            ",password_hash_v2=%s" if used_legacy_hash and "password_hash_v2" in user_columns else ""
-        )
-        update_values: list[Any] = [session_hash, now, user_token, session_hash]
-        if update_password_v2:
-            update_values.append(hash_password_v2(payload.password))
-        update_values.append(user["id"])
-        cur.execute(
-            f"UPDATE `{user_table}` SET login_session=%s,lastlogin=%s,user_token=%s,quyen=%s{update_password_v2} WHERE id=%s",
-            update_values,
-        )
-        agent = request.headers.get("user-agent", "")[:255]
-        cur.execute(
-            f"INSERT INTO `{log_table}` (id_user,ip,timelog,user_agent) VALUES (%s,%s,%s,%s)",
-            (user["id"], ip, now, agent),
-        )
-        if attempt_row:
-            cur.execute(
-                f"UPDATE `{limit_table}` SET login_attempts=0,locked_time=0,attempt_time=%s WHERE id=%s",
-                (now, attempt_row["id"]),
-            )
-        conn.commit()
+    login_timeout = _parse_positive_float_env("SOTA_LOGIN_CRYPTO_TIMEOUT", LOGIN_CRYPTO_TIMEOUT_SECONDS)
+    user, session_hash, user_token = await run_in_heavy_pool(
+        LOGIN_CRYPTO_SEMAPHORE,
+        login_timeout,
+        LOGIN_CRYPTO_BUSY_DETAIL,
+        _login_sync,
+        executor=LOGIN_TASK_EXECUTOR,
+        mark_local=_LOGIN_CRYPTO_LOCAL,
+    )
 
     cookie_secure = env("COOKIE_SECURE", "true" if env("APP_ENV").lower() == "production" else "false").lower() in {"1", "true", "yes"}
     response.set_cookie(
@@ -779,15 +1233,33 @@ def auth_profile(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, 
     return {"user": json_safe(row)}
 
 
+def _assert_finite_json_value(value: Any, *, field_name: str = "data") -> None:
+    if isinstance(value, float) and not math.isfinite(value):
+        raise HTTPException(status_code=422, detail=f"Giá trị số tại trường '{field_name}' không hợp lệ (NaN/Infinity)")
+    if isinstance(value, dict):
+        for k, v in value.items():
+            _assert_finite_json_value(v, field_name=f"{field_name}.{k}")
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _assert_finite_json_value(item, field_name=field_name)
+
+
 def normalize_account_profile_fields(data: dict[str, Any]) -> None:
+    for key, val in data.items():
+        if isinstance(val, (dict, list)):
+            raise HTTPException(status_code=422, detail=f"Trường hồ sơ '{key}' không chấp nhận object hoặc mảng")
+        if isinstance(val, float) and not math.isfinite(val):
+            raise HTTPException(status_code=422, detail=f"Giá trị số tại trường '{key}' không hợp lệ")
     if "ngaysinh" in data:
         raw_birth = data["ngaysinh"]
+        if isinstance(raw_birth, bool):
+            raise HTTPException(status_code=422, detail="Ngày sinh không hợp lệ")
         if isinstance(raw_birth, str):
             birth = raw_birth.strip()
             if birth:
                 try:
                     data["ngaysinh"] = int(datetime.strptime(birth, "%d/%m/%Y").timestamp()) if "/" in birth else int(birth)
-                except ValueError as exc:
+                except (ValueError, OverflowError) as exc:
                     raise HTTPException(status_code=422, detail="Ngày sinh cần theo định dạng ngày/tháng/năm") from exc
             else:
                 data["ngaysinh"] = 0
@@ -796,12 +1268,14 @@ def normalize_account_profile_fields(data: dict[str, Any]) -> None:
         else:
             try:
                 data["ngaysinh"] = int(raw_birth)
-            except (TypeError, ValueError) as exc:
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise HTTPException(status_code=422, detail="Ngày sinh không hợp lệ") from exc
     if "gioitinh" in data:
+        if isinstance(data["gioitinh"], bool):
+            raise HTTPException(status_code=422, detail="Giới tính không hợp lệ")
         try:
             gender = int(data["gioitinh"] or 0)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise HTTPException(status_code=422, detail="Giới tính không hợp lệ") from exc
         if gender not in {0, 1, 2}:
             raise HTTPException(status_code=422, detail="Giới tính không hợp lệ")
@@ -813,6 +1287,8 @@ def update_auth_profile(payload: ProfilePayload, user: dict[str, Any] = Depends(
     allowed = {"ten", "dienthoai", "email", "diachi", "gioitinh", "ngaysinh", "avatar"}
     data = dict(payload.data)
     if "username" in data:
+        if isinstance(data["username"], (dict, list)):
+            raise HTTPException(status_code=422, detail="Tên đăng nhập không hợp lệ")
         if str(data["username"] or "").strip() == str(user["username"]):
             data.pop("username")
         else:
@@ -908,6 +1384,7 @@ class ResetPasswordPayload(BaseModel):
 def enforce_reset_rate_limit(ip: str) -> None:
     now = time.time()
     with RESET_RATE_LOCK:
+        _prune_rate_log(RESET_RATE_LOG, now, 900.0)
         recent = [item for item in RESET_RATE_LOG.get(ip, []) if now - item < 900]
         if len(recent) >= 5:
             raise HTTPException(status_code=429, detail="Vui lòng thử lại sau")
@@ -1097,8 +1574,13 @@ def list_records(
         for key, value in filter_values.items():
             if key not in columns:
                 raise HTTPException(status_code=400, detail=f"Bộ lọc không hợp lệ: {key}")
-            clauses.append(f"`{key}`=%s")
-            params.append(value)
+            if value is None:
+                clauses.append(f"`{key}` IS NULL")
+            elif isinstance(value, (dict, list)) or (isinstance(value, float) and not math.isfinite(value)):
+                raise HTTPException(status_code=400, detail=f"Giá trị bộ lọc không hợp lệ: {key}")
+            else:
+                clauses.append(f"`{key}`=%s")
+                params.append(value)
         if search:
             searchable = [c for c in columns if c not in SENSITIVE_FIELDS and c not in {"quyen"}]
             if searchable:
@@ -1142,8 +1624,8 @@ def list_orders(
     wards: int | None = Query(None, ge=0),
     date_from: int | None = Query(None, ge=0),
     date_to: int | None = Query(None, ge=0),
-    price_from: float | None = Query(None, ge=0),
-    price_to: float | None = Query(None, ge=0),
+    price_from: float | None = Query(None, ge=0, allow_inf_nan=False),
+    price_to: float | None = Query(None, ge=0, allow_inf_nan=False),
     keyword: str | None = Query(None, max_length=200),
     _: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -1463,6 +1945,9 @@ def bulk_delete_accounts(resource: str, payload: OrderDeletePayload, current_use
     return {"deleted": deleted, "success": True}
 
 
+JSON_COLUMN_NAMES = frozenset({"options", "options2"})
+
+
 def clean_write_data(resource: str, data: dict[str, Any], columns: list[str], primary: str | None) -> dict[str, Any]:
     unknown = set(data) - set(columns)
     if unknown:
@@ -1473,7 +1958,20 @@ def clean_write_data(resource: str, data: dict[str, Any], columns: list[str], pr
         data.pop(primary, None)
     if not data:
         raise HTTPException(status_code=400, detail="Không có trường dữ liệu để lưu")
-    return data
+    normalized: dict[str, Any] = {}
+    for key, value in data.items():
+        _assert_finite_json_value(value, field_name=key)
+        if isinstance(value, (dict, list)):
+            if key in JSON_COLUMN_NAMES or key.endswith("_json"):
+                normalized[key] = json.dumps(value, ensure_ascii=False, allow_nan=False)
+            else:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Trường '{key}' phải là kiểu dữ liệu đơn (chuỗi/số), không chấp nhận object hoặc mảng",
+                )
+        else:
+            normalized[key] = value
+    return normalized
 
 
 def validate_upload_references(resource: str, data: dict[str, Any], component: str | None = None) -> None:
@@ -1551,7 +2049,11 @@ def sort_records(
         columns, primary = table_columns(conn, table)
         if "stt" not in columns or not primary:
             raise HTTPException(status_code=409, detail="Bảng này không hỗ trợ sắp xếp")
-        for position, record_id in enumerate(ids, 1):
+        ordered_pairs = sorted(
+            ((record_id, position) for position, record_id in enumerate(ids, 1)),
+            key=lambda pair: pair[0],
+        )
+        for record_id, position in ordered_pairs:
             cur.execute(f"UPDATE `{table}` SET `stt`=%s WHERE `{primary}`=%s", (position, record_id))
         conn.commit()
     return {"updated": len(ids)}
@@ -2241,6 +2743,7 @@ def enforce_email_batch_rate_limit(user_id: int) -> None:
     except ValueError:
         limit = 5
     with EMAIL_RATE_LOCK:
+        _prune_rate_log(EMAIL_RATE_LOG, now, 60.0)
         recent = [stamp for stamp in EMAIL_RATE_LOG.get(user_id, []) if now - stamp < 60]
         if len(recent) >= limit:
             raise HTTPException(status_code=429, detail="Đã vượt giới hạn gửi email hàng loạt trong một phút")
@@ -2253,7 +2756,7 @@ def parse_newsletter_recipient_ids(raw_ids: Any) -> list[int]:
         raise HTTPException(status_code=422, detail="Danh sách người nhận không hợp lệ")
     if not raw_ids:
         raise HTTPException(status_code=422, detail="Cần chọn ít nhất một người nhận")
-    if len(raw_ids) > 200:
+    if len(raw_ids) > 50:
         raise HTTPException(status_code=422, detail="Mỗi lượt chỉ được gửi tối đa 50 người nhận")
     parsed: list[int] = []
     for item in raw_ids:
@@ -2415,75 +2918,83 @@ async def send_newsletter_batch_email(
 
     enforce_email_batch_rate_limit(int(user["id"]))
 
-    table = table_name("newsletter")
-    with connection() as conn, conn.cursor() as cur:
-        columns, primary = table_columns(conn, table)
-        if not primary or not IDENTIFIER.fullmatch(primary) or "email" not in columns:
-            raise HTTPException(status_code=409, detail="Bảng đăng ký nhận tin thiếu khóa chính hoặc trường email")
-        select_cols = [primary, "email"]
-        if "ten" in columns:
-            select_cols.insert(1, "ten")
-        placeholders = ",".join(["%s"] * len(ids))
-        cur.execute(
-            f"SELECT {','.join(f'`{col}`' for col in select_cols)} FROM `{table}` "
-            f"WHERE `type`=%s AND `{primary}` IN ({placeholders})",
-            [type_value, *ids],
+    def _run_batch_send() -> dict[str, Any]:
+        table = table_name("newsletter")
+        with connection() as conn, conn.cursor() as cur:
+            columns, primary = table_columns(conn, table)
+            if not primary or not IDENTIFIER.fullmatch(primary) or "email" not in columns:
+                raise HTTPException(status_code=409, detail="Bảng đăng ký nhận tin thiếu khóa chính hoặc trường email")
+            select_cols = [primary, "email"]
+            if "ten" in columns:
+                select_cols.insert(1, "ten")
+            placeholders = ",".join(["%s"] * len(ids))
+            cur.execute(
+                f"SELECT {','.join(f'`{col}`' for col in select_cols)} FROM `{table}` "
+                f"WHERE `type`=%s AND `{primary}` IN ({placeholders})",
+                [type_value, *ids],
+            )
+            rows = cur.fetchall()
+
+        rows_by_id = {int(row[primary]): row for row in rows if row.get(primary) is not None}
+        matched_count = len(rows_by_id)
+        not_found = 0
+        skipped_no_email = 0
+        valid_recipients: list[dict[str, Any]] = []
+
+        for req_id in ids:
+            row = rows_by_id.get(req_id)
+            if row is None:
+                not_found += 1
+                continue
+            recipient_email = str(row.get("email") or "").strip()
+            if not is_valid_single_email(recipient_email):
+                skipped_no_email += 1
+                continue
+            raw_name = str(row.get("ten") or "").strip()
+            clean_name = "".join(ch for ch in raw_name if ord(ch) >= 32 and ord(ch) != 127).strip() or "Quý khách"
+            escaped_name = html.escape(clean_name, quote=True)
+            personalized_html = EMAIL_RECIPIENT_NAME_PLACEHOLDER_RE.sub(lambda _: escaped_name, sanitized_html)
+            personalized_plain = EMAIL_RECIPIENT_NAME_PLACEHOLDER_RE.sub(lambda _: clean_name, base_plain)
+            valid_recipients.append({
+                "id": req_id,
+                "email": recipient_email,
+                "html_body": personalized_html,
+                "plain_body": personalized_plain,
+            })
+
+        if not valid_recipients:
+            return {
+                "total_requested": len(ids),
+                "matched": matched_count,
+                "sent": 0,
+                "skipped_no_email": skipped_no_email,
+                "not_found": not_found,
+                "failed": [],
+                "success": True,
+            }
+
+        sent_count, failed_list = send_individual_emails(
+            valid_recipients,
+            subject=subject,
+            attachment=attachment_tuple,
+            settings=smtp_cfg,
         )
-        rows = cur.fetchall()
-
-    rows_by_id = {int(row[primary]): row for row in rows if row.get(primary) is not None}
-    matched_count = len(rows_by_id)
-    not_found = 0
-    skipped_no_email = 0
-    valid_recipients: list[dict[str, Any]] = []
-
-    for req_id in ids:
-        row = rows_by_id.get(req_id)
-        if row is None:
-            not_found += 1
-            continue
-        recipient_email = str(row.get("email") or "").strip()
-        if not is_valid_single_email(recipient_email):
-            skipped_no_email += 1
-            continue
-        raw_name = str(row.get("ten") or "").strip()
-        clean_name = "".join(ch for ch in raw_name if ord(ch) >= 32 and ord(ch) != 127).strip() or "Quý khách"
-        escaped_name = html.escape(clean_name, quote=True)
-        personalized_html = EMAIL_RECIPIENT_NAME_PLACEHOLDER_RE.sub(lambda _: escaped_name, sanitized_html)
-        personalized_plain = EMAIL_RECIPIENT_NAME_PLACEHOLDER_RE.sub(lambda _: clean_name, base_plain)
-        valid_recipients.append({
-            "id": req_id,
-            "email": recipient_email,
-            "html_body": personalized_html,
-            "plain_body": personalized_plain,
-        })
-
-    if not valid_recipients:
         return {
             "total_requested": len(ids),
             "matched": matched_count,
-            "sent": 0,
+            "sent": sent_count,
             "skipped_no_email": skipped_no_email,
             "not_found": not_found,
-            "failed": [],
+            "failed": failed_list,
             "success": True,
         }
 
-    sent_count, failed_list = send_individual_emails(
-        valid_recipients,
-        subject=subject,
-        attachment=attachment_tuple,
-        settings=smtp_cfg,
+    return await run_in_heavy_pool(
+        HEAVY_IO_SEMAPHORE,
+        10.0,
+        "Máy chủ đang xử lý tối đa tác vụ gửi email đồng thời, vui lòng thử lại",
+        _run_batch_send,
     )
-    return {
-        "total_requested": len(ids),
-        "matched": matched_count,
-        "sent": sent_count,
-        "skipped_no_email": skipped_no_email,
-        "not_found": not_found,
-        "failed": failed_list,
-        "success": True,
-    }
 
 
 @app.get("/api/inbox/{resource}")
@@ -2785,7 +3296,11 @@ def prepare_data(data: dict[str, Any], columns: list[str], blocked: set[str] | f
         raise HTTPException(status_code=400, detail="Có trường không tồn tại trong bảng")
     if set(data) & blocked:
         raise HTTPException(status_code=400, detail="Payload chứa trường không được phép chỉnh sửa")
-    return {key: json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else value for key, value in data.items()}
+    prepared: dict[str, Any] = {}
+    for key, value in data.items():
+        _assert_finite_json_value(value, field_name=key)
+        prepared[key] = json.dumps(value, ensure_ascii=False, allow_nan=False) if isinstance(value, (dict, list)) else value
+    return prepared
 
 
 def write_update(cur: Any, table: str, primary: str, record_id: int, data: dict[str, Any]) -> int:
@@ -3342,7 +3857,11 @@ def sort_content_records(
         scoped_ids = {int(row[primary]) for row in cur.fetchall()}
         if scoped_ids != set(ids):
             raise HTTPException(status_code=404, detail="Một hoặc nhiều bản ghi không thuộc type này")
-        for position, record_id in enumerate(ids, 1):
+        ordered_pairs = sorted(
+            ((record_id, position) for position, record_id in enumerate(ids, 1)),
+            key=lambda pair: pair[0],
+        )
+        for record_id, position in ordered_pairs:
             cur.execute(f"UPDATE `{table}` SET stt=%s WHERE `{primary}`=%s AND type=%s", (position, record_id, type))
         conn.commit()
     return {"updated": len(ids)}
@@ -3805,59 +4324,65 @@ async def upload_gallery_image(
 ) -> dict[str, Any]:
     scope = gallery_scope(com, kind, type, val, parent_id, draft_hash)
     bucket = {"product": "product", "news": "news", "photo": "photo", "static": "static"}[com]
-    chunks: list[bytes] = []
-    total = 0
+    buffer = bytearray()
     while True:
         chunk = await file.read(1024 * 1024)
         if not chunk:
             break
-        total += len(chunk)
-        if total > MAX_MEDIA_BYTES:
+        if len(buffer) + len(chunk) > MAX_MEDIA_BYTES:
+            buffer.clear()
             raise HTTPException(status_code=413, detail="Ảnh vượt giới hạn 25 MB")
-        chunks.append(chunk)
-    content = b"".join(chunks)
-    suffix = validate_media_bytes(file.filename or "upload", content)
-    if suffix not in MEDIA_BUCKET_EXTENSIONS[bucket]:
-        raise HTTPException(status_code=415, detail="Định dạng ảnh không được phép trong thư mục này")
-    bucket_path = UPLOAD_ROOT / bucket
-    if bucket_path.is_symlink():
-        raise HTTPException(status_code=400, detail="Thư mục upload không hợp lệ")
-    bucket_path.mkdir(parents=True, exist_ok=True)
-    target_dir = bucket_path.resolve()
-    if not target_dir.is_relative_to(UPLOAD_ROOT.resolve()):
-        raise HTTPException(status_code=400, detail="Đường dẫn upload không hợp lệ")
-    filename = secrets.token_hex(16) + suffix
-    target = target_dir / filename
-    atomic_write_file(target, content)
-    try:
-        with connection() as conn, conn.cursor() as cur:
-            table = table_name("gallery")
-            columns, _ = table_columns(conn, table)
-            if set(scope) - set(columns) or "photo" not in columns:
-                raise HTTPException(status_code=409, detail="Bảng gallery thiếu trường định danh ảnh")
-            where = " AND ".join(f"`{key}`=%s" for key in scope)
-            cur.execute(f"SELECT COALESCE(MAX(stt),0) AS max_stt FROM `{table}` WHERE {where}", list(scope.values()))
-            next_stt = int(cur.fetchone()["max_stt"] or 0) + 1
-            data: dict[str, Any] = {**scope, "photo": filename}
-            if "stt" in columns:
-                data["stt"] = next_stt
-            if "tenvi" in columns:
-                data["tenvi"] = title
-            if "hienthi" in columns:
-                data["hienthi"] = 1
-            if "ngaytao" in columns:
-                data["ngaytao"] = int(time.time())
-            keys = list(data)
-            cur.execute(
-                f"INSERT INTO `{table}` ({','.join(f'`{key}`' for key in keys)}) "
-                f"VALUES ({','.join(['%s'] * len(keys))})",
-                [data[key] for key in keys],
-            )
-            record_id = int(cur.lastrowid)
-            conn.commit()
-    except Exception:
-        target.unlink(missing_ok=True)
-        raise
+        buffer.extend(chunk)
+    content = bytes(buffer)
+    buffer.clear()
+    raw_upload_name = file.filename or "upload"
+
+    def _save_gallery_sync() -> tuple[int, str]:
+        suffix = validate_media_bytes(raw_upload_name, content)
+        if suffix not in MEDIA_BUCKET_EXTENSIONS[bucket]:
+            raise HTTPException(status_code=415, detail="Định dạng ảnh không được phép trong thư mục này")
+        bucket_path = UPLOAD_ROOT / bucket
+        if bucket_path.is_symlink():
+            raise HTTPException(status_code=400, detail="Thư mục upload không hợp lệ")
+        bucket_path.mkdir(parents=True, exist_ok=True)
+        target_dir = bucket_path.resolve()
+        if not target_dir.is_relative_to(UPLOAD_ROOT.resolve()):
+            raise HTTPException(status_code=400, detail="Đường dẫn upload không hợp lệ")
+        filename = secrets.token_hex(16) + suffix
+        target = target_dir / filename
+        atomic_write_file(target, content)
+        try:
+            with connection() as conn, conn.cursor() as cur:
+                table = table_name("gallery")
+                columns, _ = table_columns(conn, table)
+                if set(scope) - set(columns) or "photo" not in columns:
+                    raise HTTPException(status_code=409, detail="Bảng gallery thiếu trường định danh ảnh")
+                where = " AND ".join(f"`{key}`=%s" for key in scope)
+                cur.execute(f"SELECT COALESCE(MAX(stt),0) AS max_stt FROM `{table}` WHERE {where}", list(scope.values()))
+                next_stt = int(cur.fetchone()["max_stt"] or 0) + 1
+                data: dict[str, Any] = {**scope, "photo": filename}
+                if "stt" in columns:
+                    data["stt"] = next_stt
+                if "tenvi" in columns:
+                    data["tenvi"] = title
+                if "hienthi" in columns:
+                    data["hienthi"] = 1
+                if "ngaytao" in columns:
+                    data["ngaytao"] = int(time.time())
+                keys = list(data)
+                cur.execute(
+                    f"INSERT INTO `{table}` ({','.join(f'`{key}`' for key in keys)}) "
+                    f"VALUES ({','.join(['%s'] * len(keys))})",
+                    [data[key] for key in keys],
+                )
+                saved_record_id = int(cur.lastrowid)
+                conn.commit()
+                return saved_record_id, filename
+        except Exception:
+            target.unlink(missing_ok=True)
+            raise
+
+    record_id, filename = await run_in_threadpool(_save_gallery_sync)
     return {"id": record_id, "bucket": bucket, "filename": filename, "success": True}
 
 
@@ -4013,7 +4538,8 @@ def sort_gallery_records(
         if scoped_ids != set(ids):
             raise HTTPException(status_code=404, detail="Một hoặc nhiều ảnh không thuộc gallery này")
         ordered_numbers = [row["stt"] for row in scoped_rows]
-        for record_id, position in zip(ids, ordered_numbers):
+        ordered_pairs = sorted(zip(ids, ordered_numbers), key=lambda pair: pair[0])
+        for record_id, position in ordered_pairs:
             cur.execute(
                 f"UPDATE `{table}` SET stt=%s WHERE `{primary}`=%s AND {scope_where}",
                 [position, record_id, *scope.values()],
@@ -4299,6 +4825,8 @@ def save_static_photo_record(
             )
             record_id = int(cur.lastrowid)
         conn.commit()
+    if type.startswith("watermark"):
+        clear_watermark_resolve_cache()
     removed_count = remove_unreferenced_uploads(files_to_remove) if files_to_remove else 0
     return {"id": record_id, "files_removed": removed_count, "success": True}
 
@@ -4450,6 +4978,7 @@ class AIRequest(BaseModel):
 class AISettingsRequest(BaseModel):
     provider: str = Field(min_length=1, max_length=40)
     model: str = Field(min_length=1, max_length=200)
+    image_model: str | None = Field(default=None, max_length=200)
     base_url: str = Field(default="", max_length=500)
     api_key: str | None = Field(default=None, max_length=4096)
     clear_api_key: bool = False
@@ -4603,9 +5132,14 @@ def ai_prompt(payload: AIRequest) -> str:
 
 def enforce_ai_rate_limit(user_id: int) -> None:
     now = time.monotonic()
+    try:
+        limit = max(1, int(env("AI_REQUESTS_PER_MINUTE", "10")))
+    except ValueError:
+        limit = 10
     with AI_RATE_LOCK:
+        _prune_rate_log(AI_RATE_LOG, now, 60.0)
         recent = [stamp for stamp in AI_RATE_LOG.get(user_id, []) if now - stamp < 60]
-        if len(recent) >= int(env("AI_REQUESTS_PER_MINUTE", "10")):
+        if len(recent) >= limit:
             raise HTTPException(status_code=429, detail="Đã vượt giới hạn yêu cầu AI trong một phút")
         recent.append(now)
         AI_RATE_LOG[user_id] = recent
@@ -4647,18 +5181,33 @@ def put_admin_smtp_settings(payload: SMTPSettingsRequest, _: dict[str, Any] = De
 
 
 @app.post("/api/ai/generate")
-def ai_generate(payload: AIRequest, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+async def ai_generate(payload: AIRequest, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     if len(payload.outline) > 40:
         raise HTTPException(status_code=422, detail="Dàn ý vượt quá giới hạn")
     prompt = ai_prompt(payload)
     if len(prompt) > 24000:
         raise HTTPException(status_code=413, detail="Prompt vượt quá giới hạn")
     enforce_ai_rate_limit(int(user["id"]))
-    generated = generate_text(prompt)
+    generated = await run_in_heavy_pool(
+        HEAVY_AI_SEMAPHORE,
+        2.0,
+        "Hệ thống AI đang xử lý tối đa tác vụ đồng thời, vui lòng thử lại sau vài giây",
+        generate_text,
+        prompt,
+    )
     if payload.operation == "outline":
+        outline: Any = None
         try:
             outline = json.loads(generated)
         except json.JSONDecodeError:
+            arr_start = generated.find("[")
+            arr_end = generated.rfind("]")
+            if arr_start != -1 and arr_end > arr_start:
+                try:
+                    outline = json.loads(generated[arr_start : arr_end + 1])
+                except json.JSONDecodeError:
+                    outline = None
+        if not isinstance(outline, list):
             raise HTTPException(status_code=502, detail="Nhà cung cấp AI không trả dàn ý JSON hợp lệ")
         return {"operation": payload.operation, "outline": outline, "text": generated}
     if payload.operation in {"article", "article_from_outline", "product"}:
@@ -4785,56 +5334,251 @@ def validate_media_bytes(filename: str, content: bytes) -> str:
         except (zipfile.BadZipFile, OSError, HTTPException):
             valid = False
     if valid and suffix in {".jpg", ".jpeg", ".png", ".gif", ".webp"}:
-        try:
-            from PIL import Image
-            Image.MAX_IMAGE_PIXELS = 20_000_000
-            with warnings.catch_warnings():
-                warnings.simplefilter("error", Image.DecompressionBombWarning)
-                with Image.open(io.BytesIO(content)) as image:
-                    image.verify()
-        except ImportError as exc:
-            raise HTTPException(status_code=503, detail="Thiếu gói Pillow; cài requirements.txt") from exc
-        except Exception as exc:
-            raise HTTPException(status_code=415, detail="Ảnh tải lên bị lỗi hoặc vượt giới hạn điểm ảnh") from exc
+        with image_process_guard(semaphore=_active_image_semaphore()):
+            try:
+                from PIL import Image
+                Image.MAX_IMAGE_PIXELS = 20_000_000
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", Image.DecompressionBombWarning)
+                    with Image.open(io.BytesIO(content)) as image:
+                        image.verify()
+            except HTTPException:
+                raise
+            except ImportError as exc:
+                raise HTTPException(status_code=503, detail="Thiếu gói Pillow; cài requirements.txt") from exc
+            except Exception as exc:
+                raise HTTPException(status_code=415, detail="Ảnh tải lên bị lỗi hoặc vượt giới hạn điểm ảnh") from exc
     if not valid:
         raise HTTPException(status_code=415, detail="Nội dung tệp không khớp định dạng")
     return suffix
+
+
+class VideoUploadStart(BaseModel):
+    extension: str
+    size: int
+    sha256: str
+
+
+@app.post("/api/media/video-multipart", status_code=201)
+async def start_video_multipart(payload: VideoUploadStart, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    import video_multipart
+    return await run_in_threadpool(video_multipart.start, UPLOAD_ROOT, int(user["id"]), payload.extension, payload.size, payload.sha256)
+
+
+@app.get("/api/media/video-multipart/{session_id}")
+async def video_multipart_status(session_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    import video_multipart
+    return await run_in_threadpool(video_multipart.status, UPLOAD_ROOT, int(user["id"]), session_id)
+
+
+@app.put("/api/media/video-multipart/{session_id}/parts/{part_number}")
+async def video_multipart_part(session_id: str, part_number: int, request: Request, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    import video_multipart
+    if request.headers.get("content-type", "").split(";")[0].lower() != "application/octet-stream":
+        raise HTTPException(415, detail="Phần video phải là application/octet-stream")
+    content = await request.body()
+    if len(content) > video_multipart.PART_SIZE:
+        raise HTTPException(413, detail="Phần video vượt giới hạn 6 MiB")
+    return await run_in_threadpool(video_multipart.put_part, UPLOAD_ROOT, int(user["id"]), session_id, part_number, content)
+
+
+@app.post("/api/media/video-multipart/{session_id}/complete")
+async def complete_video_multipart(session_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    import video_multipart
+    return await run_in_threadpool(video_multipart.finish, UPLOAD_ROOT, int(user["id"]), session_id)
+
+
+@app.delete("/api/media/video-multipart/{session_id}")
+async def cancel_video_multipart(session_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, bool]:
+    import video_multipart
+    return await run_in_threadpool(video_multipart.cancel, UPLOAD_ROOT, int(user["id"]), session_id)
+
+
+def _sign_social_video_preview(filename: str, exp: int) -> str:
+    secret = env("JWT_SECRET")
+    msg = f"social_video_preview:{filename}:{exp}".encode("utf-8")
+    return hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+@app.get("/api/media/video-preview-url/{filename}")
+def get_social_video_preview_url(
+    filename: str,
+    _: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    clean_name = filename.strip()
+    if not re.fullmatch(r"[A-Za-z0-9._-]{3,120}", clean_name) or Path(clean_name).suffix.lower() not in {".mp4", ".mov", ".webm"}:
+        raise HTTPException(status_code=400, detail="Tên tệp video không hợp lệ")
+    resolved = safe_upload_path("social", clean_name)
+    if resolved is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tệp video")
+    exp = int(time.time()) + 900
+    sig = _sign_social_video_preview(clean_name, exp)
+    return {"stream_url": f"/api/media/social-video/{clean_name}?exp={exp}&sig={sig}", "expires_at": exp}
+
+
+@app.get("/api/media/social-video/{filename}")
+def stream_admin_social_video_preview(
+    filename: str,
+    request: Request,
+    exp: int = Query(...),
+    sig: str = Query(..., min_length=32, max_length=128),
+) -> Response:
+    clean_name = filename.strip()
+    if not re.fullmatch(r"[A-Za-z0-9._-]{3,120}", clean_name):
+        raise HTTPException(status_code=400, detail="Tên tệp video không hợp lệ")
+    suffix = Path(clean_name).suffix.lower()
+    mime_map = {".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm"}
+    if suffix not in mime_map:
+        raise HTTPException(status_code=400, detail="Định dạng video không hợp lệ")
+    if exp < int(time.time()):
+        raise HTTPException(status_code=403, detail="Liên kết xem trước video đã hết hạn")
+    expected_sig = _sign_social_video_preview(clean_name, exp)
+    if not hmac.compare_digest(expected_sig, sig):
+        raise HTTPException(status_code=403, detail="Chữ ký xem trước video không hợp lệ")
+    resolved = safe_upload_path("social", clean_name)
+    if resolved is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tệp video")
+    st = lstat_regular_file(resolved, not_found_detail="Không tìm thấy tệp video")
+    total_size = int(st.st_size)
+    if total_size <= 0:
+        raise HTTPException(status_code=404, detail="Tệp video rỗng")
+
+    range_header = (request.headers.get("range") or "").strip()
+    start = 0
+    end = total_size - 1
+    status_code = 200
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if range_header.startswith("bytes="):
+        m = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header)
+        if m:
+            g1, g2 = m.group(1), m.group(2)
+            if g1 and g2:
+                start, end = int(g1), min(total_size - 1, int(g2))
+            elif g1:
+                start, end = int(g1), total_size - 1
+            elif g2:
+                suffix_len = int(g2)
+                start = max(0, total_size - suffix_len)
+                end = total_size - 1
+            if start > end or start >= total_size:
+                return Response(status_code=416, headers={"Content-Range": f"bytes */{total_size}"})
+            status_code = 206
+            headers["Content-Range"] = f"bytes {start}-{end}/{total_size}"
+
+    content_len = end - start + 1
+    headers["Content-Length"] = str(content_len)
+
+    def _iter_chunks():
+        remaining = content_len
+        with resolved.open("rb") as fp:
+            fp.seek(start)
+            while remaining > 0:
+                chunk = fp.read(min(65536, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    from fastapi.responses import StreamingResponse
+    return StreamingResponse(_iter_chunks(), status_code=status_code, media_type=mime_map[suffix], headers=headers)
 
 
 @app.post("/api/media/upload", status_code=201)
 async def upload_media(
     bucket: str = Form(..., min_length=1, max_length=20),
     file: UploadFile = File(...),
+    platform: str = Form("", max_length=40),
     _: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     if bucket not in MEDIA_BUCKETS:
         raise HTTPException(status_code=400, detail="Thư mục upload không được phép")
-    chunks: list[bytes] = []
-    total = 0
+    upload_buffer = bytearray()
     while True:
         chunk = await file.read(1024 * 1024)
         if not chunk:
             break
-        total += len(chunk)
-        if total > MAX_MEDIA_BYTES:
+        if len(upload_buffer) + len(chunk) > MAX_MEDIA_BYTES:
+            upload_buffer.clear()
             raise HTTPException(status_code=413, detail="Tệp vượt giới hạn 25 MB")
-        chunks.append(chunk)
-    content = b"".join(chunks)
-    suffix = validate_media_bytes(file.filename or "upload", content)
-    if suffix not in MEDIA_BUCKET_EXTENSIONS[bucket]:
-        raise HTTPException(status_code=415, detail="Loại tệp không được phép trong thư mục này")
-    bucket_path = UPLOAD_ROOT / bucket
-    if bucket_path.is_symlink():
-        raise HTTPException(status_code=400, detail="Thư mục upload không được là symbolic link")
-    target_dir = bucket_path.resolve()
-    upload_root = UPLOAD_ROOT.resolve()
-    if not target_dir.is_relative_to(upload_root):
-        raise HTTPException(status_code=400, detail="Đường dẫn upload không hợp lệ")
-    target_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = secrets.token_hex(16) + suffix
-    target = target_dir / safe_name
-    atomic_write_file(target, content)
-    return {"bucket": bucket, "filename": safe_name, "path": f"upload/{bucket}/{safe_name}", "size": total}
+        upload_buffer.extend(chunk)
+    raw_content = bytes(upload_buffer)
+    upload_buffer.clear()
+    raw_filename = file.filename or "upload"
+    clean_platform = platform.strip().lower()
+
+    def _store_media_sync() -> dict[str, Any]:
+        content = raw_content
+        suffix = validate_media_bytes(raw_filename, content)
+        if suffix not in MEDIA_BUCKET_EXTENSIONS[bucket]:
+            raise HTTPException(status_code=415, detail="Loại tệp không được phép trong thư mục này")
+        reshaped_16x9 = False
+        if bucket == "social" and clean_platform == "zalo_oa" and suffix in {".jpg", ".jpeg", ".png", ".gif", ".webp"}:
+            with image_process_guard(semaphore=_active_image_semaphore()):
+                try:
+                    reshaped_bytes, was_reshaped, _w, _h = ensure_16x9_image_bytes(content)
+                except HTTPException:
+                    raise
+                except Exception as exc:
+                    raise HTTPException(status_code=415, detail="Không xử lý được ảnh 16:9 cho Zalo OA") from exc
+            if was_reshaped:
+                content = reshaped_bytes
+                suffix = ".jpg"
+                reshaped_16x9 = True
+
+        bucket_path = UPLOAD_ROOT / bucket
+        if bucket_path.is_symlink():
+            raise HTTPException(status_code=400, detail="Thư mục upload không được là symbolic link")
+        target_dir = bucket_path.resolve()
+        upload_root = UPLOAD_ROOT.resolve()
+        if not target_dir.is_relative_to(upload_root):
+            raise HTTPException(status_code=400, detail="Đường dẫn upload không hợp lệ")
+        target_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = secrets.token_hex(16) + suffix
+        target = target_dir / safe_name
+        atomic_write_file(target, content)
+        storage = "local"
+        public_url = ""
+        if bucket == "social" and suffix not in {".mp4", ".mov", ".webm"}:
+            mime_type = mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
+            try:
+                mirrored = upload_media_to_r2(bucket, safe_name, content, mime_type)
+            except R2StorageConfigurationError as exc:
+                target.unlink(missing_ok=True)
+                raise HTTPException(
+                    status_code=503,
+                    detail="Cấu hình R2 chưa đầy đủ hoặc chưa hợp lệ. Kiểm tra Endpoint, bucket, khóa truy cập và domain media công khai.",
+                ) from exc
+            except R2StorageUploadError as exc:
+                target.unlink(missing_ok=True)
+                raise HTTPException(
+                    status_code=502,
+                    detail="Sota không tải được tệp lên R2. Kiểm tra quyền Object Read & Write, bucket và kết nối R2.",
+                ) from exc
+            if mirrored:
+                storage = "r2"
+                r2_config = get_r2_storage_config()
+                if r2_config is not None:
+                    public_url = build_r2_public_media_url(bucket, safe_name, r2_config)
+        return {
+            "bucket": bucket,
+            "filename": safe_name,
+            "path": f"upload/{bucket}/{safe_name}",
+            "size": len(content),
+            "storage": storage,
+            "public_url": public_url,
+            "reshaped_16x9": reshaped_16x9,
+        }
+
+    return await run_in_heavy_pool(
+        HEAVY_IO_SEMAPHORE,
+        15.0,
+        "Máy chủ đang xử lý nhiều tệp tải lên cùng lúc, vui lòng thử lại",
+        _store_media_sync,
+    )
 
 
 @app.get("/api/media")
@@ -4866,11 +5610,24 @@ def list_media(
 
 
 SOCIAL_INTERNAL_NON_MEDIA_RESOURCES = frozenset({
+    "city",
+    "counter",
+    "danhgia",
+    "district",
+    "lang",
+    "order",
+    "order_detail",
     "social_accounts",
     "social_jobs",
     "social_oauth_states",
     "social_share_packages",
     "social_audit_logs",
+    "status",
+    "street",
+    "user_limit",
+    "user_log",
+    "user_online",
+    "wards",
 })
 
 
@@ -5003,7 +5760,9 @@ def save_watermark_config(
         small_per = float(watermark.get("small_per", 3))
         max_width = int(watermark.get("max", 600))
         min_width = int(watermark.get("min", 100))
-    except (TypeError, ValueError):
+        if not (math.isfinite(opacity) and math.isfinite(per) and math.isfinite(small_per)):
+            raise ValueError("non-finite watermark options")
+    except (TypeError, ValueError, OverflowError):
         raise HTTPException(status_code=400, detail="Thông số watermark không hợp lệ")
     if not 1 <= position <= 9 or not 0 <= opacity <= 100 or not 1 <= per <= 20 or not 1 <= small_per <= 20 or not 1 <= min_width <= max_width <= 5000:
         raise HTTPException(status_code=400, detail="Thông số watermark nằm ngoài giới hạn")
@@ -5031,59 +5790,64 @@ def save_watermark_config(
             keys = list(data)
             cur.execute(f"INSERT INTO `{table}` ({','.join(f'`{key}`' for key in keys)}) VALUES ({','.join(['%s'] * len(keys))})", [data[key] for key in keys])
         conn.commit()
+    clear_watermark_resolve_cache()
     if current_photo and photo_name and photo_name != current_photo:
         remove_unreferenced_uploads([("photo", current_photo)])
     return {"success": True, "photo_filename": photo_name, "options": options}
 
 
 def watermark_preview_bytes(source: bytes, watermark: bytes, options: dict[str, Any]) -> bytes:
-    try:
-        from PIL import Image, ImageOps
-    except ImportError as exc:
-        raise HTTPException(status_code=503, detail="Thiếu gói Pillow; cài requirements.txt") from exc
-    try:
-        Image.MAX_IMAGE_PIXELS = 20_000_000
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(io.BytesIO(source)) as source_image, Image.open(io.BytesIO(watermark)) as watermark_image:
-                canvas = ImageOps.exif_transpose(source_image).convert("RGBA")
-                overlay = ImageOps.exif_transpose(watermark_image).convert("RGBA")
-            config = options.get("watermark", options)
-            width, height = canvas.size
-            try:
-                opacity = min(100.0, max(0.0, float(config.get("opacity", 70))))
-                per = float(config.get("small_per" if min(width, height) <= 300 else "per", 2))
-                max_size = int(config.get("max", 600))
-                min_size = int(config.get("min", 100))
-                position = int(config.get("position", 1))
-            except (TypeError, ValueError):
-                raise HTTPException(status_code=400, detail="Thông số watermark không hợp lệ")
-            target_long = min(max_size, max(min_size, round(max(width, height) / max(per, 1))))
-            ratio = min(target_long / max(overlay.size), 1.0)
-            overlay = overlay.resize((max(1, round(overlay.width * ratio)), max(1, round(overlay.height * ratio))), Image.Resampling.LANCZOS)
-            alpha = overlay.getchannel("A").point(lambda value: round(value * opacity / 100))
-            overlay.putalpha(alpha)
-            margin = 5
-            positions = {
-                1: (margin, margin),
-                2: ((width - overlay.width) // 2, margin),
-                3: (width - overlay.width - margin, margin),
-                4: (width - overlay.width - margin, (height - overlay.height) // 2),
-                5: (width - overlay.width - margin, height - overlay.height - margin),
-                6: ((width - overlay.width) // 2, height - overlay.height - margin),
-                7: (margin, height - overlay.height - margin),
-                8: (margin, (height - overlay.height) // 2),
-                9: ((width - overlay.width) // 2, (height - overlay.height) // 2),
-            }
-            canvas.alpha_composite(overlay, positions.get(position, positions[1]))
-            canvas.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
-            output = io.BytesIO()
-            canvas.save(output, format="PNG", optimize=True)
-            return output.getvalue()
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=415, detail="Không đọc được ảnh watermark hoặc ảnh nguồn") from exc
+    with image_process_guard(semaphore=_active_image_semaphore()):
+        try:
+            from PIL import Image, ImageOps
+        except ImportError as exc:
+            raise HTTPException(status_code=503, detail="Thiếu gói Pillow; cài requirements.txt") from exc
+        try:
+            Image.MAX_IMAGE_PIXELS = 20_000_000
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", Image.DecompressionBombWarning)
+                with Image.open(io.BytesIO(source)) as source_image, Image.open(io.BytesIO(watermark)) as watermark_image:
+                    canvas = ImageOps.exif_transpose(source_image).convert("RGBA")
+                    overlay = ImageOps.exif_transpose(watermark_image).convert("RGBA")
+                config = options.get("watermark", options)
+                width, height = canvas.size
+                try:
+                    raw_opacity = float(config.get("opacity", 70))
+                    per = float(config.get("small_per" if min(width, height) <= 300 else "per", 2))
+                    if not (math.isfinite(raw_opacity) and math.isfinite(per)):
+                        raise ValueError("non-finite watermark options")
+                    opacity = min(100.0, max(0.0, raw_opacity))
+                    max_size = max(1, int(config.get("max", 600)))
+                    min_size = max(1, int(config.get("min", 100)))
+                    position = int(config.get("position", 1))
+                except (TypeError, ValueError, OverflowError):
+                    raise HTTPException(status_code=400, detail="Thông số watermark không hợp lệ")
+                target_long = min(max_size, max(min_size, round(max(width, height) / max(per, 1))))
+                ratio = min(target_long / max(overlay.size), 1.0)
+                overlay = overlay.resize((max(1, round(overlay.width * ratio)), max(1, round(overlay.height * ratio))), Image.Resampling.LANCZOS)
+                alpha = overlay.getchannel("A").point(lambda value: round(value * opacity / 100))
+                overlay.putalpha(alpha)
+                margin = 5
+                positions = {
+                    1: (margin, margin),
+                    2: ((width - overlay.width) // 2, margin),
+                    3: (width - overlay.width - margin, margin),
+                    4: (width - overlay.width - margin, (height - overlay.height) // 2),
+                    5: (width - overlay.width - margin, height - overlay.height - margin),
+                    6: ((width - overlay.width) // 2, height - overlay.height - margin),
+                    7: (margin, height - overlay.height - margin),
+                    8: (margin, (height - overlay.height) // 2),
+                    9: ((width - overlay.width) // 2, (height - overlay.height) // 2),
+                }
+                canvas.alpha_composite(overlay, positions.get(position, positions[1]))
+                canvas.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
+                output = io.BytesIO()
+                canvas.save(output, format="PNG", optimize=True)
+                return output.getvalue()
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=415, detail="Không đọc được ảnh watermark hoặc ảnh nguồn") from exc
 
 
 @app.post("/api/media/watermark/preview")
@@ -5132,7 +5896,45 @@ def require_authenticated_user(
     return get_current_user(request, credentials)
 
 
-def resolve_active_watermark_for_thumb(wm_db_type: str) -> tuple[str, Path | None, dict[str, Any]]:
+WATERMARK_RESOLVE_TTL_SECONDS = 10.0
+_WATERMARK_RESOLVE_LOCK = Lock()
+_WATERMARK_RESOLVE_CACHE: dict[str, tuple[float, tuple[str, Path | None, dict[str, Any]]]] = {}
+_WATERMARK_RESOLVE_KEY_LOCKS: dict[str, tuple[Lock, int]] = {}
+
+
+def clear_watermark_resolve_cache() -> None:
+    with _WATERMARK_RESOLVE_LOCK:
+        _WATERMARK_RESOLVE_CACHE.clear()
+
+
+@contextmanager
+def _watermark_resolve_singleflight(wm_db_type: str) -> Iterator[None]:
+    with _WATERMARK_RESOLVE_LOCK:
+        existing = _WATERMARK_RESOLVE_KEY_LOCKS.get(wm_db_type)
+        if existing is None:
+            key_lock = Lock()
+            _WATERMARK_RESOLVE_KEY_LOCKS[wm_db_type] = (key_lock, 1)
+        else:
+            key_lock, refcount = existing
+            _WATERMARK_RESOLVE_KEY_LOCKS[wm_db_type] = (key_lock, refcount + 1)
+    key_lock.acquire()
+    try:
+        yield
+    finally:
+        with _WATERMARK_RESOLVE_LOCK:
+            try:
+                current = _WATERMARK_RESOLVE_KEY_LOCKS.get(wm_db_type)
+                if current is not None and current[0] is key_lock:
+                    _, refcount = current
+                    if refcount <= 1:
+                        _WATERMARK_RESOLVE_KEY_LOCKS.pop(wm_db_type, None)
+                    else:
+                        _WATERMARK_RESOLVE_KEY_LOCKS[wm_db_type] = (key_lock, refcount - 1)
+            finally:
+                key_lock.release()
+
+
+def _query_active_watermark_for_thumb(wm_db_type: str) -> tuple[str, Path | None, dict[str, Any]]:
     with connection() as conn, conn.cursor() as cur:
         table = table_name("photo")
         columns, _ = table_columns(conn, table)
@@ -5162,6 +5964,34 @@ def resolve_active_watermark_for_thumb(wm_db_type: str) -> tuple[str, Path | Non
     canonical_options = json.dumps(parsed_options, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     fingerprint = f"active:{wm_db_type}:{photo_name}:{wm_stat.st_mtime_ns}:{wm_stat.st_size}:{canonical_options}"
     return fingerprint, wm_candidate, parsed_options
+
+
+def resolve_active_watermark_for_thumb(wm_db_type: str) -> tuple[str, Path | None, dict[str, Any]]:
+    now = time.monotonic()
+    with _WATERMARK_RESOLVE_LOCK:
+        cached = _WATERMARK_RESOLVE_CACHE.get(wm_db_type)
+        if cached is not None and now < cached[0]:
+            fp, wm_path, opts = cached[1]
+            return fp, wm_path, copy.deepcopy(opts)
+
+    with _watermark_resolve_singleflight(wm_db_type):
+        now = time.monotonic()
+        with _WATERMARK_RESOLVE_LOCK:
+            cached = _WATERMARK_RESOLVE_CACHE.get(wm_db_type)
+            if cached is not None and now < cached[0]:
+                fp, wm_path, opts = cached[1]
+                return fp, wm_path, copy.deepcopy(opts)
+
+        resolved = _query_active_watermark_for_thumb(wm_db_type)
+        expires_at = time.monotonic() + WATERMARK_RESOLVE_TTL_SECONDS
+        with _WATERMARK_RESOLVE_LOCK:
+            if len(_WATERMARK_RESOLVE_CACHE) > 64:
+                _WATERMARK_RESOLVE_CACHE.clear()
+            _WATERMARK_RESOLVE_CACHE[wm_db_type] = (
+                expires_at,
+                (resolved[0], resolved[1], copy.deepcopy(resolved[2])),
+            )
+        return resolved
 
 
 @app.get("/api/media/thumb/{spec}/{bucket}/{filename:path}")
@@ -5235,22 +6065,26 @@ def get_media_thumbnail(
 
     thumb_bytes = read_cached_thumb_bytes(cache_path)
     if thumb_bytes is None:
-        source_bytes = read_regular_file_nofollow(source_candidate)
-        watermark_bytes = (
-            read_regular_file_nofollow(wm_path, not_found_detail="Không tìm thấy ảnh watermark")
-            if wm_path is not None
-            else None
-        )
-        thumb_bytes = render_thumbnail_bytes(
-            source_bytes=source_bytes,
-            source_suffix=source_suffix,
-            width=width,
-            height=height,
-            zoom=zoom,
-            watermark_bytes=watermark_bytes,
-            watermark_options=wm_options,
-        )
-        write_cached_thumb_bytes(cache_path, thumb_bytes)
+        with thumb_singleflight_lock(cache_key):
+            thumb_bytes = read_cached_thumb_bytes(cache_path)
+            if thumb_bytes is None:
+                source_bytes = read_regular_file_nofollow(source_candidate)
+                watermark_bytes = (
+                    read_regular_file_nofollow(wm_path, not_found_detail="Không tìm thấy ảnh watermark")
+                    if wm_path is not None
+                    else None
+                )
+                thumb_bytes = render_thumbnail_bytes(
+                    source_bytes=source_bytes,
+                    source_suffix=source_suffix,
+                    width=width,
+                    height=height,
+                    zoom=zoom,
+                    watermark_bytes=watermark_bytes,
+                    watermark_options=wm_options,
+                    semaphore=_active_image_semaphore(),
+                )
+                write_cached_thumb_bytes(cache_path, thumb_bytes)
         if if_none_match_matches(inm_header, cache_key):
             return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
 
@@ -5376,12 +6210,22 @@ def export_xlsx(
         unknown = set(filter_values) - set(columns)
         if unknown:
             raise HTTPException(status_code=400, detail="Bộ lọc có trường không hợp lệ")
-        where = " WHERE " + " AND ".join(f"`{key}`=%s" for key in filter_values) if filter_values else ""
-        cur.execute(f"SELECT `{columns[0]}` FROM `{table}`{where} LIMIT 50001", list(filter_values.values()))
+        export_clauses: list[str] = []
+        export_params: list[Any] = []
+        for key, value in filter_values.items():
+            if value is None:
+                export_clauses.append(f"`{key}` IS NULL")
+            elif isinstance(value, (dict, list)) or (isinstance(value, float) and not math.isfinite(value)):
+                raise HTTPException(status_code=400, detail=f"Giá trị bộ lọc không hợp lệ: {key}")
+            else:
+                export_clauses.append(f"`{key}`=%s")
+                export_params.append(value)
+        where = " WHERE " + " AND ".join(export_clauses) if export_clauses else ""
+        cur.execute(f"SELECT `{columns[0]}` FROM `{table}`{where} LIMIT 50001", export_params)
         first = cur.fetchall()
         if len(first) > 50000:
             raise HTTPException(status_code=413, detail="Tệp xuất vượt 50.000 dòng; hãy dùng bộ lọc")
-        cur.execute(f"SELECT {','.join(f'`{column}`' for column in columns)} FROM `{table}`{where}", list(filter_values.values()))
+        cur.execute(f"SELECT {','.join(f'`{column}`' for column in columns)} FROM `{table}`{where}", export_params)
         rows = cur.fetchall()
     content = xlsx_bytes(columns, ([row[column] for column in columns] for row in rows), resource)
     return StreamingResponse(
@@ -5400,8 +6244,8 @@ def export_orders_xlsx(
     wards: int | None = Query(None, ge=0),
     date_from: int | None = Query(None, ge=0),
     date_to: int | None = Query(None, ge=0),
-    price_from: float | None = Query(None, ge=0),
-    price_to: float | None = Query(None, ge=0),
+    price_from: float | None = Query(None, ge=0, allow_inf_nan=False),
+    price_to: float | None = Query(None, ge=0, allow_inf_nan=False),
     keyword: str | None = Query(None, max_length=200),
     ids: str | None = Query(None, max_length=2000),
     _: dict[str, Any] = Depends(get_current_user),
@@ -5573,92 +6417,99 @@ async def import_products_xlsx(
     content = await file.read(15 * 1024 * 1024 + 1)
     if len(content) > 15 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Tệp vượt giới hạn 15 MB")
-    workbook, iterator = load_product_import_rows(content, suffix)
-    header = next(iterator, None)
-    if not header or len(header) < 11:
-        close_import_workbook(workbook)
-        raise HTTPException(status_code=400, detail="Mẫu nhập sản phẩm cần đủ 11 cột theo mẫu Sota")
-    categories: dict[str, dict[str, int]] = {}
-    table = table_name("product")
-    try:
-        with connection() as conn, conn.cursor() as cur:
-            product_columns, _ = table_columns(conn, table)
-            for field, suffix in (("id_list", "product_list"), ("id_cat", "product_cat")):
-                cat_table = table_name(suffix)
-                cat_columns, cat_primary = table_columns(conn, cat_table)
-                slug_field = "tenkhongdauvi"
-                if not {slug_field, "type"}.issubset(cat_columns):
-                    continue
-                cur.execute(f"SELECT `{cat_primary}`,tenvi,`{slug_field}` FROM `{cat_table}` WHERE type=%s", (type,))
-                mapping: dict[str, int] = {}
-                for row in cur.fetchall():
-                    mapping[title_slug(str(row["tenvi"] or ""))] = int(row[cat_primary])
-                    mapping[str(row[slug_field] or "")] = int(row[cat_primary])
-                categories[field] = mapping
-            inserted = updated = image_skipped = count = 0
-            now = int(time.time())
-            for values in iterator:
-                if not values or all(value is None for value in values):
-                    continue
-                count += 1
-                if count > 10000:
-                    raise HTTPException(status_code=413, detail="Tệp import vượt 10.000 dòng")
-                values = list(values) + [None] * max(0, 11 - len(values))
-                code = str(values[3] or "").strip()[:200]
-                if not code:
-                    continue
-                name = str(values[4] or "").strip()[:1000]
-                product_data: dict[str, Any] = {
-                    "type": type,
-                    "masp": code,
-                    "tenvi": name,
-                    "tenkhongdauvi": title_slug(name),
-                    # The legacy Sota importer activated imported products and
-                    # supplied empty short descriptions for both languages.
-                    # These columns are NOT NULL without defaults in the live
-                    # schema, so omitting them makes a real import fail under
-                    # strict SQL mode.
-                    "hienthi": 1,
-                    "motanganvi": "",
-                    "motanganen": "",
-                }
-                for target, index in (("stt", 0), ("gia", 5), ("giamoi", 6), ("giakm", 7)):
-                    try:
-                        product_data[target] = int(float(values[index] or 0)) if target == "stt" else float(values[index] or 0)
-                    except (TypeError, ValueError):
-                        product_data[target] = 0
-                for target, index in (("motavi", 8), ("noidungvi", 9)):
-                    product_data[target] = str(values[index] or "")[:100000]
-                for target, index in (("id_list", 1), ("id_cat", 2)):
-                    category_name = str(values[index] or "").strip()
-                    product_data[target] = categories.get(target, {}).get(title_slug(category_name), 0) if category_name else 0
-                image_name = str(values[10] or "").strip()
-                if image_name:
-                    image_skipped += 1  # Sota's current import.images switch is false; never fetch remote URLs.
-                clean = {key: value for key, value in product_data.items() if key in product_columns}
-                if "ngaysua" in product_columns:
-                    clean["ngaysua"] = now
-                cur.execute(f"SELECT id FROM `{table}` WHERE type=%s AND masp=%s LIMIT 1", (type, code))
-                existing = cur.fetchone()
-                if existing:
-                    update = {key: value for key, value in clean.items() if key not in {"type", "masp", "ngaytao"}}
-                    if update and not dry_run:
-                        write_update(cur, table, "id", int(existing["id"]), update)
-                    updated += 1
+
+    def _run_import_products_sync() -> dict[str, Any]:
+        workbook, iterator = load_product_import_rows(content, suffix)
+        header = next(iterator, None)
+        if not header or len(header) < 11:
+            close_import_workbook(workbook)
+            raise HTTPException(status_code=400, detail="Mẫu nhập sản phẩm cần đủ 11 cột theo mẫu Sota")
+        categories: dict[str, dict[str, int]] = {}
+        table = table_name("product")
+        try:
+            with connection() as conn, conn.cursor() as cur:
+                product_columns, _ = table_columns(conn, table)
+                for field, cat_suffix in (("id_list", "product_list"), ("id_cat", "product_cat")):
+                    cat_table = table_name(cat_suffix)
+                    cat_columns, cat_primary = table_columns(conn, cat_table)
+                    slug_field = "tenkhongdauvi"
+                    if not {slug_field, "type"}.issubset(cat_columns):
+                        continue
+                    cur.execute(f"SELECT `{cat_primary}`,tenvi,`{slug_field}` FROM `{cat_table}` WHERE type=%s", (type,))
+                    mapping: dict[str, int] = {}
+                    for row in cur.fetchall():
+                        mapping[title_slug(str(row["tenvi"] or ""))] = int(row[cat_primary])
+                        mapping[str(row[slug_field] or "")] = int(row[cat_primary])
+                    categories[field] = mapping
+                inserted = updated = image_skipped = count = 0
+                now = int(time.time())
+                for values in iterator:
+                    if not values or all(value is None for value in values):
+                        continue
+                    count += 1
+                    if count > 10000:
+                        raise HTTPException(status_code=413, detail="Tệp import vượt 10.000 dòng")
+                    values = list(values) + [None] * max(0, 11 - len(values))
+                    code = str(values[3] or "").strip()[:200]
+                    if not code:
+                        continue
+                    name = str(values[4] or "").strip()[:1000]
+                    product_data: dict[str, Any] = {
+                        "type": type,
+                        "masp": code,
+                        "tenvi": name,
+                        "tenkhongdauvi": title_slug(name),
+                        "hienthi": 1,
+                        "motanganvi": "",
+                        "motanganen": "",
+                    }
+                    for target_col, index in (("stt", 0), ("gia", 5), ("giamoi", 6), ("giakm", 7)):
+                        try:
+                            num_val = float(values[index] or 0)
+                            if not math.isfinite(num_val):
+                                raise ValueError("non-finite")
+                            product_data[target_col] = int(num_val) if target_col == "stt" else num_val
+                        except (TypeError, ValueError, OverflowError):
+                            product_data[target_col] = 0
+                    for target_col, index in (("motavi", 8), ("noidungvi", 9)):
+                        product_data[target_col] = str(values[index] or "")[:100000]
+                    for target_col, index in (("id_list", 1), ("id_cat", 2)):
+                        category_name = str(values[index] or "").strip()
+                        product_data[target_col] = categories.get(target_col, {}).get(title_slug(category_name), 0) if category_name else 0
+                    image_name = str(values[10] or "").strip()
+                    if image_name:
+                        image_skipped += 1
+                    clean = {key: value for key, value in product_data.items() if key in product_columns}
+                    if "ngaysua" in product_columns:
+                        clean["ngaysua"] = now
+                    cur.execute(f"SELECT id FROM `{table}` WHERE type=%s AND masp=%s LIMIT 1", (type, code))
+                    existing = cur.fetchone()
+                    if existing:
+                        update = {key: value for key, value in clean.items() if key not in {"type", "masp", "ngaytao"}}
+                        if update and not dry_run:
+                            write_update(cur, table, "id", int(existing["id"]), update)
+                        updated += 1
+                    else:
+                        if "ngaytao" in product_columns:
+                            clean["ngaytao"] = now
+                        if not dry_run:
+                            keys = list(clean)
+                            cur.execute(f"INSERT INTO `{table}` ({','.join(f'`{key}`' for key in keys)}) VALUES ({','.join(['%s'] * len(keys))})", [clean[key] for key in keys])
+                        inserted += 1
+                if dry_run:
+                    conn.rollback()
                 else:
-                    if "ngaytao" in product_columns:
-                        clean["ngaytao"] = now
-                    if not dry_run:
-                        keys = list(clean)
-                        cur.execute(f"INSERT INTO `{table}` ({','.join(f'`{key}`' for key in keys)}) VALUES ({','.join(['%s'] * len(keys))})", [clean[key] for key in keys])
-                    inserted += 1
-            if dry_run:
-                conn.rollback()
-            else:
-                conn.commit()
-    finally:
-        close_import_workbook(workbook)
-    return {"rows": count, "inserted": inserted, "updated": updated, "images_skipped": image_skipped, "dry_run": dry_run}
+                    conn.commit()
+        finally:
+            close_import_workbook(workbook)
+        return {"rows": count, "inserted": inserted, "updated": updated, "images_skipped": image_skipped, "dry_run": dry_run}
+
+    return await run_in_heavy_pool(
+        HEAVY_IO_SEMAPHORE,
+        15.0,
+        "Máy chủ đang xử lý nhiều tác vụ nhập dữ liệu cùng lúc, vui lòng thử lại",
+        _run_import_products_sync,
+    )
 
 
 def resolve_cache_dir() -> Path:
@@ -5679,30 +6530,32 @@ def resolve_cache_dir() -> Path:
     return target
 
 
-def clear_cache_files() -> int:
+def clear_cache_files(include_thumbs: bool = True) -> int:
+    clear_watermark_resolve_cache()
     target = resolve_cache_dir()
     preserved = {".htaccess", "thumb.db", "index.html"}
     removed = 0
     for path in target.iterdir():
         if path.name.lower() in preserved or path.is_symlink() or not path.is_file():
             continue
-        path.unlink()
+        path.unlink(missing_ok=True)
         removed += 1
-    thumbs_dir = target / "thumbs"
-    if thumbs_dir.exists() and not thumbs_dir.is_symlink():
-        resolved_thumbs = thumbs_dir.resolve()
-        if resolved_thumbs.is_relative_to(target) and resolved_thumbs.is_dir():
-            for thumb_file in resolved_thumbs.iterdir():
-                if thumb_file.name.lower() in preserved or thumb_file.is_symlink() or not thumb_file.is_file():
-                    continue
-                thumb_file.unlink()
-                removed += 1
+    if include_thumbs:
+        thumbs_dir = target / "thumbs"
+        if thumbs_dir.exists() and not thumbs_dir.is_symlink():
+            resolved_thumbs = thumbs_dir.resolve()
+            if resolved_thumbs.is_relative_to(target) and resolved_thumbs.is_dir():
+                for thumb_file in resolved_thumbs.iterdir():
+                    if thumb_file.name.lower() in preserved or thumb_file.is_symlink() or not thumb_file.is_file():
+                        continue
+                    thumb_file.unlink(missing_ok=True)
+                    removed += 1
     return removed
 
 
 @app.post("/api/admin/cache/clear")
 def clear_cache(_: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-    removed = clear_cache_files()
+    removed = clear_cache_files(include_thumbs=True)
     return {"removed": removed, "success": True}
 
 
@@ -5850,57 +6703,131 @@ async def import_xlsx(
     content = await file.read(15 * 1024 * 1024 + 1)
     if len(content) > 15 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Tệp vượt giới hạn 15 MB")
-    validate_xlsx_archive(content)
-    try:
-        from openpyxl import load_workbook
-        workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-    except ImportError as exc:
-        raise HTTPException(status_code=503, detail="Thiếu gói openpyxl; cài requirements.txt") from exc
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="Không đọc được tệp Excel") from exc
-    sheet = workbook.active
-    iterator = sheet.iter_rows(values_only=True)
-    header_row = next(iterator, None)
-    if not header_row:
-        raise HTTPException(status_code=400, detail="Tệp Excel chưa có dòng tiêu đề")
-    headers = [str(value).strip() if value is not None else "" for value in header_row]
-    if len(set(headers)) != len(headers) or any(not name for name in headers):
-        raise HTTPException(status_code=400, detail="Dòng tiêu đề Excel bị trùng hoặc rỗng")
-    row_count = 0
-    inserted = 0
-    updated = 0
-    with connection() as conn, conn.cursor() as cur:
-        columns, primary = table_columns(conn, table)
-        unknown = set(headers) - set(columns)
-        if unknown:
-            raise HTTPException(status_code=400, detail="Dòng tiêu đề chứa cột không có trong bảng")
-        if set(headers) & SENSITIVE_FIELDS:
-            raise HTTPException(status_code=400, detail="Tệp import chứa trường nhạy cảm")
-        for values in iterator:
-            if all(value is None for value in values):
-                continue
-            row_count += 1
-            if row_count > 10000:
-                raise HTTPException(status_code=413, detail="Tệp import vượt 10.000 dòng")
-            data = {headers[index]: value for index, value in enumerate(values[: len(headers)]) if headers[index]}
-            if not data:
-                continue
-            row_id = data.get(primary) if primary else None
-            update = {key: value for key, value in data.items() if key != primary}
-            if row_id and primary:
-                if update:
-                    cur.execute(
-                        f"UPDATE `{table}` SET " + ",".join(f"`{key}`=%s" for key in update) + f" WHERE `{primary}`=%s",
-                        [*update.values(), row_id],
-                    )
-                    updated += cur.rowcount > 0
-            elif data:
-                insert_keys = list(data)
-                cur.execute(
-                    f"INSERT INTO `{table}` ({','.join(f'`{key}`' for key in insert_keys)}) VALUES ({','.join(['%s'] * len(insert_keys))})",
-                    [data[key] for key in insert_keys],
-                )
-                inserted += 1
-        conn.commit()
-    workbook.close()
-    return {"rows": row_count, "inserted": inserted, "updated": updated}
+
+    def _run_generic_import_sync() -> dict[str, Any]:
+        validate_xlsx_archive(content)
+        try:
+            from openpyxl import load_workbook
+            workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+        except ImportError as exc:
+            raise HTTPException(status_code=503, detail="Thiếu gói openpyxl; cài requirements.txt") from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Không đọc được tệp Excel") from exc
+        try:
+            sheet = workbook.active
+            iterator = sheet.iter_rows(values_only=True)
+            header_row = next(iterator, None)
+            if not header_row:
+                raise HTTPException(status_code=400, detail="Tệp Excel chưa có dòng tiêu đề")
+            headers = [str(value).strip() if value is not None else "" for value in header_row]
+            if len(set(headers)) != len(headers) or any(not name for name in headers):
+                raise HTTPException(status_code=400, detail="Dòng tiêu đề Excel bị trùng hoặc rỗng")
+            row_count = 0
+            inserted = 0
+            updated = 0
+            with connection() as conn, conn.cursor() as cur:
+                columns, primary = table_columns(conn, table)
+                unknown = set(headers) - set(columns)
+                if unknown:
+                    raise HTTPException(status_code=400, detail="Dòng tiêu đề chứa cột không có trong bảng")
+                if set(headers) & SENSITIVE_FIELDS:
+                    raise HTTPException(status_code=400, detail="Tệp import chứa trường nhạy cảm")
+                for values in iterator:
+                    if all(value is None for value in values):
+                        continue
+                    row_count += 1
+                    if row_count > 10000:
+                        raise HTTPException(status_code=413, detail="Tệp import vượt 10.000 dòng")
+                    data = {headers[index]: value for index, value in enumerate(values[: len(headers)]) if headers[index]}
+                    if not data:
+                        continue
+                    for col_name, cell_val in data.items():
+                        if isinstance(cell_val, float) and not math.isfinite(cell_val):
+                            raise HTTPException(status_code=400, detail=f"Tệp Excel chứa giá trị số không hợp lệ tại cột '{col_name}'")
+                    row_id = data.get(primary) if primary else None
+                    update = {key: value for key, value in data.items() if key != primary}
+                    if row_id and primary:
+                        if update:
+                            cur.execute(
+                                f"UPDATE `{table}` SET " + ",".join(f"`{key}`=%s" for key in update) + f" WHERE `{primary}`=%s",
+                                [*update.values(), row_id],
+                            )
+                            updated += cur.rowcount > 0
+                    elif data:
+                        insert_keys = list(data)
+                        cur.execute(
+                            f"INSERT INTO `{table}` ({','.join(f'`{key}`' for key in insert_keys)}) VALUES ({','.join(['%s'] * len(insert_keys))})",
+                            [data[key] for key in insert_keys],
+                        )
+                        inserted += 1
+                conn.commit()
+            return {"rows": row_count, "inserted": inserted, "updated": updated}
+        finally:
+            workbook.close()
+
+    return await run_in_threadpool(_run_generic_import_sync)
+
+
+SOTA_SPA_MIME_TYPES: dict[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".woff2": "font/woff2",
+    ".woff": "font/woff",
+    ".json": "application/json; charset=utf-8",
+}
+
+
+def _serve_sota_spa_asset(rel_path: str) -> Response:
+    sota_dir = ROOT / "sota"
+    if sota_dir.is_symlink() or not sota_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Chưa build giao diện quản trị Sota")
+    sota_root = sota_dir.resolve()
+    clean_rel = rel_path.strip("/")
+    candidate = (sota_dir / clean_rel) if clean_rel else (sota_dir / "index.html")
+    if clean_rel and not clean_rel.startswith("."):
+        try:
+            resolved = candidate.resolve(strict=False)
+        except OSError:
+            resolved = sota_root / "index.html"
+        if (
+            not candidate.is_symlink()
+            and resolved.is_relative_to(sota_root)
+            and resolved.is_file()
+            and not resolved.name.startswith(".")
+        ):
+            ext = resolved.suffix.lower()
+            media_type = SOTA_SPA_MIME_TYPES.get(ext, "application/octet-stream")
+            content = read_regular_file_nofollow(resolved)
+            cache_ctrl = "public, max-age=31536000, immutable" if "/assets/" in f"/{clean_rel}" else "no-cache"
+            return Response(content=content, media_type=media_type, headers={"Cache-Control": cache_ctrl})
+        if "." in Path(clean_rel).name:
+            raise HTTPException(status_code=404, detail="Không tìm thấy tài nguyên giao diện")
+
+    index_file = sota_dir / "index.html"
+    if index_file.is_symlink() or not index_file.is_file():
+        raise HTTPException(status_code=404, detail="Chưa build giao diện quản trị Sota")
+    html_bytes = read_regular_file_nofollow(index_file)
+    return Response(content=html_bytes, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/sota", include_in_schema=False)
+def serve_sota_spa_root_redirect() -> Response:
+    return Response(status_code=307, headers={"Location": "/sota/"})
+
+
+@app.get("/sota/", include_in_schema=False)
+def serve_sota_spa_index() -> Response:
+    return _serve_sota_spa_asset("")
+
+
+@app.get("/sota/{asset_path:path}", include_in_schema=False)
+def serve_sota_spa_path(asset_path: str) -> Response:
+    return _serve_sota_spa_asset(asset_path)

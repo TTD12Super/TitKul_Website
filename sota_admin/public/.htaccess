@@ -1,0 +1,13 @@
+# Hardened static SPA directory for TITKUL Sota React Admin
+Options -Indexes
+DirectoryIndex index.html
+
+<FilesMatch "\.(php|php[0-9]|phtml|phar|inc)$">
+  Require all denied
+</FilesMatch>
+
+<IfModule mod_headers.c>
+  Header set X-Content-Type-Options "nosniff"
+  Header set X-Frame-Options "DENY"
+  Header set Referrer-Policy "strict-origin-when-cross-origin"
+</IfModule>

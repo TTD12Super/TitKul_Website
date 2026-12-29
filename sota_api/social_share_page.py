@@ -255,15 +255,20 @@ def _resolve_verified_package_media(
     media_types: dict[str, tuple[str, str]],
     safe_upload_path_fn: Callable[[str, Any], Path | None],
 ) -> list[dict[str, Any]]:
-    raw_override = target_payload.get("media")
-    if isinstance(raw_override, list) and raw_override:
-        candidates = raw_override
+    if "media" in target_payload and isinstance(target_payload.get("media"), list):
+        candidates = target_payload["media"]
     else:
         candidates = _parse_json_list(post_row.get("media_json"))
 
+    has_any_video = any(
+        isinstance(c, dict) and Path(str(c.get("filename") or "")).suffix.lower() in {".mp4", ".mov", ".webm"}
+        for c in candidates
+    )
     verified: list[dict[str, Any]] = []
     for item in candidates:
         if not isinstance(item, dict):
+            continue
+        if has_any_video and item.get("role") == "video_cover":
             continue
         bucket = str(item.get("bucket") or "").strip()
         filename = str(item.get("filename") or "").strip()
@@ -285,6 +290,8 @@ def _resolve_verified_package_media(
         mime_type, media_kind = type_entry
         width = item.get("width") if isinstance(item.get("width"), int) else None
         height = item.get("height") if isinstance(item.get("height"), int) else None
+        raw_cap = item.get("caption")
+        item_caption = " ".join(raw_cap.split())[:300] if isinstance(raw_cap, str) and raw_cap.strip() else None
         verified.append(
             {
                 "index": len(verified),
@@ -296,6 +303,7 @@ def _resolve_verified_package_media(
                 "width": width,
                 "height": height,
                 "size": int(st.st_size),
+                "caption": item_caption,
             }
         )
     return verified
@@ -334,6 +342,11 @@ def _render_mobile_share_html(
         esc_url = html.escape(item["url"], quote=True)
         esc_dl = html.escape(item["download_url"], quote=True)
         esc_fname = html.escape(item["filename"])
+        item_cap_html = (
+            f"<div class='media-caption' style='padding:6px 10px 0;font-size:12px;color:#334155;'>{html.escape(item['caption'])}</div>"
+            if item.get("caption")
+            else ""
+        )
         size_kb = max(1, round(int(item["size"]) / 1024))
         dim_label = f" • {item['width']}×{item['height']}" if item.get("width") and item.get("height") else ""
         if item.get("media_kind") == "video":
@@ -343,6 +356,7 @@ def _render_mobile_share_html(
         media_cards_html.append(
             "<div class='media-item'>"
             f"<div class='media-frame'>{preview_tag}</div>"
+            f"{item_cap_html}"
             "<div class='media-meta'>"
             f"<span>Tệp #{item['index'] + 1} ({size_kb} KB{html.escape(dim_label)})</span>"
             f"<a class='dl-link' href='{esc_dl}' download='{esc_fname}'>Tải tệp này</a>"
@@ -390,6 +404,7 @@ def _render_mobile_share_html(
                     "index": m["index"],
                     "filename": m["filename"],
                     "mime": m["mime"],
+                    "size": m["size"],
                     "url": m["url"],
                     "download_url": m["download_url"],
                 }
@@ -400,8 +415,13 @@ def _render_mobile_share_html(
     )
 
     title_block = f"<h1 class='post-title'>{esc_title}</h1>" if esc_title else ""
-    download_btn_html = (
-        "<button type='button' id='btnDownloadAll' class='btn btn-secondary'>Tải ảnh gốc về máy</button>"
+    primary_btn_label = (
+        f"⚡ 1 Chạm: Copy chữ & Gửi {len(public_media)} ảnh sang Zalo"
+        if public_media
+        else "⚡ 1 Chạm: Copy chữ & Mở thẳng Zalo"
+    )
+    download_open_btn_html = (
+        "<button type='button' id='btnDownloadAndOpenZalo' class='btn btn-secondary'>📥 Tải ảnh + Copy + Mở Zalo</button>"
         if public_media
         else ""
     )
@@ -464,7 +484,18 @@ body {{
 }}
 .post-title {{ font-size: 18px; line-height: 1.35; margin: 0 0 12px; }}
 .section {{ margin-bottom: 14px; }}
+.label-row {{ display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }}
 .label {{ font-size: 12.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 6px; }}
+.label-row .label {{ margin-bottom: 0; }}
+.mini-copy {{
+  border: 1px solid #cbd5e1; background: #fff; color: var(--primary);
+  border-radius: 8px; padding: 3px 9px; font-size: 12px; font-weight: 700; cursor: pointer;
+}}
+.webview-btn {{
+  display: inline-block; margin-top: 8px; width: 100%; border: 0; border-radius: 10px;
+  background: #d97706; color: #fff; padding: 10px 12px; font-size: 13.5px; font-weight: 700;
+  text-align: center; cursor: pointer;
+}}
 .caption-box {{
   background: #f8fafc;
   border: 1px solid var(--border);
@@ -527,29 +558,33 @@ body {{
   </div>
 
   <div id="webviewBanner" class="banner">
-    <strong>Mẹo chia sẻ nhanh:</strong> Bạn đang mở trong trình duyệt nhúng (như trình quét QR Zalo). Nếu nút đẩy ảnh trực tiếp bị giới hạn, hãy bấm <strong>⋯ → Mở bằng Safari/Chrome</strong>, hoặc bấm <strong>Chỉ Copy nội dung</strong> + <strong>Tải ảnh gốc về máy</strong> ngay bên dưới.
+    <strong>Bạn đang mở trong trình duyệt nhúng Zalo:</strong> Trình nhúng này chặn bảng gửi nhiều ảnh trực tiếp của điện thoại. Bấm nút bên dưới để bung ra <strong>Chrome / Safari</strong> rồi chạm 1 nút là gửi thẳng cả bộ ảnh sang Zalo!
+    <button type="button" id="btnOpenExternalBrowser" class="webview-btn">🌐 Mở trang này bằng Chrome / Safari (1 chạm)</button>
   </div>
 
   <main class="card">
     {title_block}
     <section class="section">
-      <div class="label">Nội dung bài đăng</div>
+      <div class="label-row">
+        <div class="label">Nội dung bài đăng</div>
+        <button type="button" id="btnCopyOnly" class="mini-copy">Sao chép chữ</button>
+      </div>
       <div class="caption-box" id="captionBox">{esc_caption}</div>
     </section>
 
     {media_section_html}
 
-    <button type="button" id="btnPrimaryShare" class="btn btn-primary">1. Copy chữ &amp; Đẩy ảnh sang Zalo</button>
+    <button type="button" id="btnPrimaryShare" class="btn btn-primary">{primary_btn_label}</button>
     <div id="toastBox" class="toast" role="status" aria-live="polite"></div>
 
     <div class="fallback-row">
-      <button type="button" id="btnCopyOnly" class="btn btn-secondary">Chỉ Copy nội dung</button>
-      {download_btn_html}
+      <button type="button" id="btnCopyAndOpenZalo" class="btn btn-secondary">📲 Copy chữ &amp; Mở Zalo</button>
+      {download_open_btn_html}
     </div>
 
     <ol class="steps">
-      <li>Bấm nút xanh để tự động copy chữ và mở bảng Chia sẻ của điện thoại.</li>
-      <li>Chọn <strong>Zalo → Đăng lên Nhật ký</strong>, chạm <strong>Dán (Paste)</strong> nội dung rồi bấm <strong>Đăng</strong>.</li>
+      <li>Bấm nút xanh: hệ thống tự <strong>Copy sẵn nội dung</strong> và bật bảng chia sẻ kèm toàn bộ ảnh → chọn <strong>Zalo → Đăng Nhật ký</strong> → chạm <strong>Dán</strong> → <strong>Đăng</strong>.</li>
+      <li>Nếu máy đang ở HTTP nội bộ hoặc Zalo nhúng chưa cho gửi ảnh thẳng, bấm <strong>Tải ảnh + Copy + Mở Zalo</strong> để lưu hết ảnh và nhảy thẳng sang ứng dụng Zalo.</li>
     </ol>
   </main>
 
@@ -561,6 +596,8 @@ body {{
   "use strict";
   const PKG = {client_config};
   const ua = navigator.userAgent || "";
+  const isIOS = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isAndroid = /Android/i.test(ua);
   const isEmbeddedWebView = /Zalo|FBAN|FBAV|Instagram|Line\\/|MicroMessenger|BytedanceWebview/i.test(ua);
   const bannerEl = document.getElementById("webviewBanner");
   if (isEmbeddedWebView && bannerEl) {{
@@ -572,6 +609,56 @@ body {{
     if (!toastEl) return;
     toastEl.textContent = msg;
     toastEl.className = isError ? "toast err" : "toast ok";
+  }}
+
+  function openZaloApp() {{
+    try {{
+      if (isAndroid && !isEmbeddedWebView) {{
+        window.location.href = "intent://#Intent;scheme=zalo;package=com.zing.zalo;end";
+      }} else {{
+        window.location.href = "zalo://";
+      }}
+    }} catch (_) {{
+      window.location.href = "zalo://";
+    }}
+  }}
+
+  function triggerDownloadAllMedia() {{
+    if (!PKG.media || !PKG.media.length) return 0;
+    PKG.media.forEach(function(item, idx) {{
+      setTimeout(function() {{
+        const a = document.createElement("a");
+        a.href = item.download_url;
+        a.download = item.filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }}, idx * 260);
+    }});
+    return PKG.media.length;
+  }}
+
+  const btnExternal = document.getElementById("btnOpenExternalBrowser");
+  if (btnExternal) {{
+    btnExternal.addEventListener("click", function() {{
+      const currentHref = window.location.href;
+      const stripped = currentHref.replace(/^https?:\\/\\//i, "");
+      const scheme = currentHref.toLowerCase().startsWith("https://") ? "https" : "http";
+      if (isAndroid) {{
+        window.location.href =
+          "intent://" + stripped + "#Intent;scheme=" + scheme +
+          ";package=com.android.chrome;S.browser_fallback_url=" + encodeURIComponent(currentHref) + ";end;";
+        return;
+      }}
+      if (isIOS) {{
+        window.location.href = "x-safari-" + currentHref;
+        setTimeout(function() {{
+          showToast("Nếu iPhone chưa tự mở Safari, hãy bấm biểu tượng ⋯ ở góc trên bên phải → chọn Mở bằng Safari.", false);
+        }}, 700);
+        return;
+      }}
+      window.open(currentHref, "_blank", "noopener");
+    }});
   }}
 
   async function copyCaptionToClipboard(text) {{
@@ -604,49 +691,160 @@ body {{
   async function loadShareFiles() {{
     if (!PKG.media || !PKG.media.length) return [];
     const files = [];
+    let totalBytes = 0;
+    const maxDirectShareBytes = 25 * 1024 * 1024;
     for (const item of PKG.media) {{
       const resp = await fetch(item.url, {{ credentials: "omit", cache: "no-store" }});
       if (!resp.ok) throw new Error("Không tải được tệp media #" + (item.index + 1));
       const blob = await resp.blob();
+      totalBytes += blob.size;
+      if (totalBytes > maxDirectShareBytes) throw new Error("Tổng dung lượng ảnh/video vượt giới hạn chia sẻ trực tiếp.");
       files.push(new File([blob], item.filename, {{ type: item.mime || blob.type || "application/octet-stream" }}));
     }}
     return files;
   }}
 
   const btnPrimary = document.getElementById("btnPrimaryShare");
-  if (btnPrimary) {{
-    btnPrimary.addEventListener("click", async function() {{
+  const primaryButtonLabel = btnPrimary ? btnPrimary.textContent : "";
+  const hasPackageMedia = Boolean(PKG.media && PKG.media.length);
+  const packageMediaBytes = hasPackageMedia
+    ? PKG.media.reduce((total, item) => total + Math.max(0, Number(item.size) || 0), 0)
+    : 0;
+  const maxDirectShareBytes = 25 * 1024 * 1024;
+  let preparedShareFiles = [];
+  let mediaReady = !hasPackageMedia;
+  let mediaPreparationFailed = false;
+
+  if (btnPrimary && hasPackageMedia) {{
+    if (packageMediaBytes > maxDirectShareBytes) {{
+      mediaPreparationFailed = true;
+      mediaReady = true;
+    }} else if (typeof navigator.share !== "function") {{
+      mediaPreparationFailed = true;
+      mediaReady = true;
+    }} else {{
+      mediaReady = false;
       btnPrimary.disabled = true;
-      try {{
-        const copied = await copyCaptionToClipboard(PKG.caption || "");
-        if (copied) {{
-          showToast("Đã copy nội dung! Khi Zalo mở ra, chỉ cần chạm Dán (Paste) & Đăng.", false);
-        }}
-        if (navigator.share) {{
-          if (PKG.media && PKG.media.length > 0) {{
-            const files = await loadShareFiles();
-            if (navigator.canShare && navigator.canShare({{ files: files }})) {{
-              await navigator.share({{ files: files, text: PKG.caption || "", title: PKG.title || "" }});
-              return;
-            }}
+      btnPrimary.textContent = "Đang chuẩn bị ảnh...";
+      loadShareFiles()
+        .then(function(files) {{ preparedShareFiles = files; }})
+        .catch(function() {{ mediaPreparationFailed = true; }})
+        .finally(function() {{
+          mediaReady = true;
+          btnPrimary.disabled = false;
+          btnPrimary.textContent = primaryButtonLabel;
+        }});
+    }}
+  }}
+
+  if (btnPrimary) {{
+    btnPrimary.addEventListener("click", function() {{
+      if (!mediaReady) {{
+        showToast("Ảnh đang được chuẩn bị. Chờ xong rồi bấm lại.", false);
+        return;
+      }}
+
+      // Text-only post: copy caption and jump straight into Zalo app in 1 tap!
+      if (!hasPackageMedia) {{
+        captionCopyPromise.then(function(copied) {{
+          if (copied) {{
+            showToast("Đã copy nội dung! Đang mở thẳng ứng dụng Zalo...", false);
+            setTimeout(openZaloApp, 160);
           }} else {{
-            await navigator.share({{ text: PKG.caption || "", title: PKG.title || "" }});
-            return;
+            showToast("Không tự copy được. Hãy chạm giữ khung nội dung để sao chép rồi mở Zalo.", true);
+          }}
+        }});
+        return;
+      }}
+
+      // Determine optimal Web Share payload (on iOS Safari, passing text+files together
+      // frequently drops images or fails; passing files-only while caption is in clipboard
+      // reliably sends ALL images straight into Zalo's Share Sheet!)
+      let shareData = null;
+      if (typeof navigator.share === "function" && !mediaPreparationFailed && preparedShareFiles.length === PKG.media.length) {{
+        const filesOnlyPayload = {{ files: preparedShareFiles }};
+        const filesAndTextPayload = {{ files: preparedShareFiles, text: PKG.caption || "", title: PKG.title || "" }};
+        try {{
+          if (!isIOS && typeof navigator.canShare === "function" && navigator.canShare(filesAndTextPayload)) {{
+            shareData = filesAndTextPayload;
+          }} else if (typeof navigator.canShare !== "function" || navigator.canShare(filesOnlyPayload)) {{
+            shareData = filesOnlyPayload;
+          }}
+        }} catch (_) {{
+          try {{
+            if (typeof navigator.canShare === "function" && navigator.canShare(filesOnlyPayload)) {{
+              shareData = filesOnlyPayload;
+            }}
+          }} catch (_e) {{
+            shareData = null;
           }}
         }}
-        if (bannerEl) bannerEl.classList.add("show");
-        showToast(
-          copied
-            ? "Đã copy nội dung! Trình duyệt hiện tại không hỗ trợ đẩy ảnh tự động — hãy bấm 'Tải ảnh gốc về máy' rồi mở Zalo đăng bài."
-            : "Hãy sao chép nội dung trong khung và bấm 'Tải ảnh gốc về máy' để đăng lên Zalo.",
-          false
-        );
-      }} catch (err) {{
-        if (err && err.name === "AbortError") return;
-        showToast("Đã copy nội dung! Nếu Zalo chưa mở, hãy bấm 'Tải ảnh gốc về máy' rồi đăng lên Nhật ký Zalo.", false);
-      }} finally {{
-        btnPrimary.disabled = false;
       }}
+
+      if (shareData) {{
+        btnPrimary.disabled = true;
+        let sharePromise;
+        try {{
+          // Call Web Share synchronously inside click gesture while user activation is valid.
+          sharePromise = navigator.share(shareData);
+        }} catch (err) {{
+          sharePromise = Promise.reject(err);
+        }}
+        Promise.all([Promise.resolve(sharePromise), captionCopyPromise])
+          .then(function(results) {{
+            if (results[1]) {{
+              showToast("Đã copy sẵn chữ & gửi bộ ảnh sang bảng Chia sẻ! Chọn Zalo → Đăng Nhật ký → chạm Dán → Đăng.", false);
+            }} else {{
+              showToast("Đã mở bảng Chia sẻ kèm bộ ảnh! Nếu thiếu chữ, bấm nút Sao chép chữ.", false);
+            }}
+          }})
+          .catch(function(err) {{
+            if (err && err.name === "AbortError") {{
+              captionCopyPromise.then(function(copied) {{
+                showToast(
+                  copied
+                    ? "Đã copy sẵn nội dung vào bộ nhớ tạm. Bấm lại để chọn Zalo hoặc bấm Mở Zalo bên dưới."
+                    : "Bạn đã đóng bảng chia sẻ.",
+                  false
+                );
+              }});
+              return;
+            }}
+            if (bannerEl && isEmbeddedWebView) bannerEl.classList.add("show");
+            captionCopyPromise.then(function(copied) {{
+              triggerDownloadAllMedia();
+              showToast(
+                (copied ? "Đã copy chữ & đang tải ảnh về máy! " : "Đang tải ảnh về máy! ") +
+                  "Đang chuyển sang ứng dụng Zalo để bạn dán bài và chọn ảnh...",
+                false
+              );
+              setTimeout(openZaloApp, 900);
+            }});
+          }})
+          .finally(function() {{ btnPrimary.disabled = false; }});
+        return;
+      }}
+
+      // Automatic 1-click fallback when Web Share Level 2 is unavailable (e.g. Zalo WebView or HTTP LAN):
+      // Copy text + Download all images + Jump straight to Zalo app!
+      if (bannerEl && isEmbeddedWebView) bannerEl.classList.add("show");
+      captionCopyPromise.then(function(copied) {{
+        triggerDownloadAllMedia();
+        if (!isEmbeddedWebView) {{
+          showToast(
+            (copied ? "Đã copy chữ & tải ảnh gốc về máy! " : "Đang tải ảnh gốc về máy! ") +
+              "Đang mở thẳng ứng dụng Zalo...",
+            false
+          );
+          setTimeout(openZaloApp, 950);
+        }} else {{
+          showToast(
+            (copied ? "Đã copy sẵn nội dung & tải ảnh về máy! " : "Đã tải ảnh về máy! ") +
+              "Bấm Mở bằng Chrome/Safari ở khung vàng phía trên nếu muốn gửi thẳng bộ ảnh 1 chạm, hoặc đóng khung này để vào Nhật ký Zalo dán đăng ngay.",
+            false
+          );
+        }}
+      }});
     }});
   }}
 
@@ -655,27 +853,37 @@ body {{
     btnCopyOnly.addEventListener("click", async function() {{
       const ok = await copyCaptionToClipboard(PKG.caption || "");
       if (ok) {{
-        showToast("Đã copy nội dung! Khi Zalo mở ra, chỉ cần chạm Dán (Paste) & Đăng.", false);
+        showToast("Đã copy nội dung vào bộ nhớ tạm!", false);
       }} else {{
         showToast("Không tự copy được; hãy chạm giữ vào khung nội dung để sao chép.", true);
       }}
     }});
   }}
 
-  const btnDownloadAll = document.getElementById("btnDownloadAll");
-  if (btnDownloadAll && PKG.media && PKG.media.length) {{
-    btnDownloadAll.addEventListener("click", function() {{
-      PKG.media.forEach(function(item, idx) {{
-        setTimeout(function() {{
-          const a = document.createElement("a");
-          a.href = item.download_url;
-          a.download = item.filename;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-        }}, idx * 280);
-      }});
-      showToast("Đang tải tệp gốc về máy...", false);
+  const btnCopyAndOpen = document.getElementById("btnCopyAndOpenZalo");
+  if (btnCopyAndOpen) {{
+    btnCopyAndOpen.addEventListener("click", async function() {{
+      const ok = await copyCaptionToClipboard(PKG.caption || "");
+      if (ok) {{
+        showToast("Đã copy nội dung! Đang chuyển sang ứng dụng Zalo...", false);
+      }} else {{
+        showToast("Đang mở ứng dụng Zalo (hãy kiểm tra lại nội dung đã copy)...", true);
+      }}
+      setTimeout(openZaloApp, 180);
+    }});
+  }}
+
+  const btnDownloadAndOpen = document.getElementById("btnDownloadAndOpenZalo");
+  if (btnDownloadAndOpen && PKG.media && PKG.media.length) {{
+    btnDownloadAndOpen.addEventListener("click", async function() {{
+      const ok = await copyCaptionToClipboard(PKG.caption || "");
+      const count = triggerDownloadAllMedia();
+      showToast(
+        (ok ? "Đã copy chữ & đang tải " + count + " tệp về máy! " : "Đang tải " + count + " tệp về máy! ") +
+          "Sẽ mở ứng dụng Zalo ngay sau đây...",
+        false
+      );
+      setTimeout(openZaloApp, Math.min(2200, 450 + count * 280));
     }});
   }}
 
@@ -726,8 +934,15 @@ class SharePackageCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     ttl_hours: int = Field(default=72, ge=1, le=720)
+    ttl_minutes: int | None = Field(default=None, ge=5, le=43200)
     allow_mobile_confirm: bool = True
     revoke_previous: bool = True
+
+    @model_validator(mode="after")
+    def _normalize_ttl(self) -> "SharePackageCreateRequest":
+        if self.ttl_minutes is not None:
+            self.ttl_hours = max(1, min(720, (self.ttl_minutes + 59) // 60))
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -1262,6 +1477,7 @@ def create_social_share_router(
                 "width": m["width"],
                 "height": m["height"],
                 "size": m["size"],
+                "caption": m.get("caption"),
                 "url": f"/api/social/share/{clean_tok}/media/{m['index']}",
                 "download_url": f"/api/social/share/{clean_tok}/media/{m['index']}?download=1",
             }
@@ -1373,12 +1589,25 @@ def create_social_share_router(
                 message_vi="Tệp media nguồn không còn tồn tại.",
             )
 
-        raw_bytes = read_regular_file_nofollow(resolved_path, not_found_detail="Không tìm thấy tệp media")
-        verify_media_magic_fn(Path(item["filename"]).suffix.lower(), raw_bytes)
+        try:
+            st = lstat_regular_file(resolved_path, not_found_detail="Không tìm thấy tệp media")
+        except Exception:
+            return _render_share_error_response(
+                request,
+                status_code=404,
+                code="share_media_not_found",
+                title_vi="Không tìm thấy tệp media",
+                message_vi="Tệp media nguồn không còn tồn tại.",
+            )
+        total_size = int(st.st_size)
+        with resolved_path.open("rb") as hfp:
+            header_sample = hfp.read(4096)
+        verify_media_magic_fn(Path(item["filename"]).suffix.lower(), header_sample)
 
         disposition_type = "attachment" if download else "inline"
         safe_disp_name = re.sub(r"[^A-Za-z0-9._-]", "_", item["filename"])
-        headers = {
+        headers: dict[str, str] = {
+            "Accept-Ranges": "bytes",
             "Content-Disposition": f'{disposition_type}; filename="{safe_disp_name}"',
             "X-Content-Type-Options": "nosniff",
             "Cache-Control": "private, no-store",
@@ -1386,7 +1615,43 @@ def create_social_share_router(
             "X-Robots-Tag": "noindex, nofollow, noarchive",
             "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self'; media-src 'self'",
         }
-        return Response(content=raw_bytes, media_type=item["mime"], headers=headers)
+
+        range_header = (request.headers.get("range") or "").strip()
+        start = 0
+        end = max(0, total_size - 1)
+        status_code = 200
+        if not download and total_size > 0 and range_header.startswith("bytes="):
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header)
+            if m:
+                g1, g2 = m.group(1), m.group(2)
+                if g1 and g2:
+                    start, end = int(g1), min(total_size - 1, int(g2))
+                elif g1:
+                    start, end = int(g1), total_size - 1
+                elif g2:
+                    start = max(0, total_size - int(g2))
+                    end = total_size - 1
+                if start > end or start >= total_size:
+                    return Response(status_code=416, headers={"Content-Range": f"bytes */{total_size}"})
+                status_code = 206
+                headers["Content-Range"] = f"bytes {start}-{end}/{total_size}"
+
+        content_len = (end - start + 1) if total_size > 0 else 0
+        headers["Content-Length"] = str(content_len)
+
+        def _stream_share_file():
+            remaining = content_len
+            with resolved_path.open("rb") as fp:
+                fp.seek(start)
+                while remaining > 0:
+                    chunk = fp.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    yield chunk
+
+        from fastapi.responses import StreamingResponse
+        return StreamingResponse(_stream_share_file(), status_code=status_code, media_type=item["mime"], headers=headers)
 
     @router.get("/api/social/share/{share_token}/qr.png")
     def render_public_share_qr_png(

@@ -19,17 +19,19 @@ from social_providers.base import (
     SocialProvider,
     TokenResult,
     build_public_media_url,
+    build_signed_public_media_url,
     env_bool,
     get_oauth_redirect_allowlist,
     get_social_media_public_base_url,
     get_verified_tiktok_prefixes,
     is_public_https_url,
+    safe_download_public_image_bytes,
     safe_provider_json_request,
     validate_public_https_url,
 )
 from social_providers.facebook_page import FacebookPageProvider
-from social_providers.tiktok import TikTokProvider
-from social_providers.zalo_oa import ZaloOAProvider
+from social_providers.tiktok import TikTokProvider, verify_tiktok_webhook_signature
+from social_providers.zalo_oa import ZaloOAProvider, derive_zalo_oa_description, derive_zalo_oa_title
 from social_security import SocialAPIError
 
 
@@ -101,6 +103,9 @@ __all__ = [
     "TokenResult",
     "ZaloOAProvider",
     "build_public_media_url",
+    "build_signed_public_media_url",
+    "derive_zalo_oa_description",
+    "derive_zalo_oa_title",
     "env_bool",
     "get_oauth_redirect_allowlist",
     "get_real_social_provider",
@@ -110,4 +115,5 @@ __all__ = [
     "is_public_https_url",
     "safe_provider_json_request",
     "validate_public_https_url",
+    "verify_tiktok_webhook_signature",
 ]

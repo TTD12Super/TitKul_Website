@@ -1,110 +1,158 @@
-# Sota FastAPI
+# TITKUL Sota Admin
 
-FastAPI chạy cạnh Sota PHP để thử local và tiếp quản các thao tác nghiệp vụ qua API bridge. Giao diện quản trị PHP được giữ nguyên. Danh sách đối chiếu chức năng nằm trong [PARITY.md](PARITY.md).
+Tài liệu này mô tả trạng thái hiện tại của Sota Admin trong workspace. Source giao diện, bản build tĩnh và backend API nằm ở ba thư mục riêng.
+
+## Kiến trúc
+
+```mermaid
+flowchart LR
+  Browser[Trình duyệt] -->|/sota/#/...| React[React Admin]
+  React -->|/api/*| FastAPI[FastAPI :8101]
+  FastAPI -->|PyMySQL| DB[(MySQL hoặc MariaDB)]
+```
+
+| Đường dẫn | Vai trò |
+| --- | --- |
+| [`../sota_admin`](../sota_admin) | Source giao diện React 19, TypeScript, Vite và React Router. |
+| [`../sota`](../sota) | Bản build tĩnh đang được phục vụ. Chứa `index.html`, JavaScript, CSS, logo và `.htaccess`. |
+| `sota_api/` | Backend FastAPI, tích hợp MySQL/MariaDB bằng PyMySQL. |
+
+Giao diện dùng `HashRouter`, vì vậy các trang có dạng `/sota/#/orders`. Vite dev server chuyển tiếp `/api` tới FastAPI. FastAPI cũng có route phục vụ bản build tại `/sota/`. Source hiện tại không có tệp PHP trong ba thư mục Sota nêu trên. Backend truy cập schema Sota trong MySQL/MariaDB trực tiếp.
+
+Khi phục vụ bằng Apache, `sota/.htaccess` tắt liệt kê thư mục và chặn chạy tệp PHP. `sota_api/.htaccess` chặn truy cập trực tiếp vào thư mục API.
+
+## Các khu vực trong giao diện
+
+- Dashboard và thống kê.
+- Sản phẩm, tin tức, danh mục, trang tĩnh và SEO.
+- Ảnh tĩnh, thư viện ảnh, quản lý media và watermark.
+- Social Studio, bài đăng đa kênh và cấu hình tài khoản.
+- Inbox, liên hệ, newsletter, đơn hàng và địa điểm.
+- OneSignal, tài khoản quản trị, hồ sơ và cài đặt.
+
+Các route UI được khai báo trong [`../sota_admin/src/App.tsx`](../sota_admin/src/App.tsx). Sidebar và module đang hiển thị được lấy từ API cấu hình, nên route có trong source chưa đồng nghĩa mọi module đều bật trong môi trường đang chạy.
+
+## Các nhóm API
+
+Các endpoint chính được khai báo trong `sota_api/app.py` và router social/elFinder.
+
+| Nhóm | Chức năng |
+| --- | --- |
+| `/api/health`, `/api/health/db` | Kiểm tra API và kết nối CSDL. Endpoint DB chỉ chạy truy vấn `SELECT 1`. |
+| `/api/auth/*` | Đăng nhập, xác thực người dùng, hồ sơ, đổi mật khẩu, đăng xuất và luồng đặt lại mật khẩu. |
+| `/api/resources/*`, `/api/content/*`, `/api/catalog/*` | Truy vấn và quản lý tài nguyên, nội dung, catalog và trang đơn. Các resource được giới hạn theo allowlist trong backend. |
+| `/api/orders/*`, `/api/inbox/*` | Đơn hàng, liên hệ, newsletter và thao tác email. Gửi email cần SMTP được cấu hình. |
+| `/api/galleries/*`, `/api/photos/*`, `/api/media/*`, `/api/elfinder/*` | Gallery, ảnh, upload, thumbnail, watermark và file manager. elFinder chịu feature flag riêng. |
+| `/api/admin/*` | Dashboard, module config, notification, tài khoản, địa điểm, AI, SMTP, OneSignal, sitemap, cache và social admin. |
+| `/api/ai/*`, `/api/exports/*`, `/api/import/*`, `/api/languages/*` | AI, Excel, import/export và biên dịch ngôn ngữ. Một số thao tác bị chặn nếu feature flag tương ứng tắt. |
+| `/api/social/*` | OAuth callback, webhook và các endpoint hỗ trợ đăng bài. Mạng xã hội dùng worker riêng để xử lý hàng đợi. |
+
+Các endpoint quản trị được bảo vệ yêu cầu Bearer token hợp lệ. Callback OAuth và webhook dùng cơ chế xác thực riêng. Giao diện hiện lưu token ở `localStorage` khi chọn ghi nhớ đăng nhập, hoặc `sessionStorage` cho phiên hiện tại.
 
 ## Chạy local
+
+### 1. Cấu hình và chạy API
 
 ```bash
 cd sota_api
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 cp env.example .env
-# Điền DB, JWT_SECRET và origin của trang PHP vào .env
-uvicorn app:app --reload --host 127.0.0.1 --port 8101
 ```
 
-Không commit `.env`. Dùng secret ngẫu nhiên đủ dài cho `JWT_SECRET`; cấu hình chính xác `TRUSTED_ORIGINS`. Local HTTP dùng `COOKIE_SECURE=false`. Production cần HTTPS, `COOKIE_SECURE=true`, origin HTTPS cụ thể và secret riêng. `.env` local hiện có thông tin kết nối riêng của máy; không đưa nội dung file này vào log hoặc câu trả lời.
-
-`local-router.php` chặn truy cập HTTP tới thư mục `sota_api/` và đường dẫn ẩn. Khi chạy PHP built-in server, phải dùng router này; khi chạy Apache, `.htaccess` trong `sota_api/` cũng chặn truy cập trực tiếp.
-
-## Các nhóm API
-
-| Nhóm | Mô tả |
-| --- | --- |
-| `/api/auth/*` | Đăng nhập, hồ sơ, đổi mật khẩu, logout và reset qua email nếu SMTP được cấu hình. |
-| `/api/resources/*`, `/api/content/*`, `/api/catalog/*` | CRUD có allowlist, scope và route riêng cho nội dung/catalog. |
-| `/api/galleries`, `/api/photos`, `/api/media/*` | Gallery, photo manager, upload, xóa tệp và watermark. Gallery hỗ trợ PDF, Office, ZIP/RAR và MP4/WEBM/MOV. |
-| `/api/elfinder` | Connector elFinder 2.x: file local, thùng rác/khôi phục, upload, copy/move, archive ZIP/TAR/GZIP/BZIP2/XZ và FTP/FTPS netmount. |
-| `/api/orders/*`, `/api/admin/places` | Tra cứu/lọc, chi tiết, cập nhật/xóa đơn hàng và danh sách địa điểm theo cấp cha. |
-| `/api/admin/accounts/*`, `/api/admin/permission-groups/*` | Quản trị tài khoản admin/member và nhóm quyền. |
-| `/api/admin/ai-settings`, `/api/ai/models`, `/api/ai/generate` | Chọn OpenAI, Google, Anthropic hoặc OpenAI-compatible, nhập key/model và gọi các luồng sinh nội dung Sota. |
-| `/api/admin/onesignal-settings`, `/api/admin/onesignal/{id}/send` | Cấu hình OneSignal và gửi thông báo từ bản ghi đã lưu. |
-| `/api/admin/social/*`, `/api/social/*` | Soạn bài mạng xã hội đa kênh, AI gợi ý chữ/sinh ảnh thật, gói chia sẻ QR Zalo cá nhân, kết nối OAuth (Zalo OA, Facebook Page, TikTok) và hàng đợi xuất bản. |
-| `/api/exports/*`, `/api/import/*` | API Excel dùng cho quản lý sản phẩm và bảng được cho phép. Import/export sản phẩm vẫn tắt ở cấu hình local hiện tại cho tới khi DB được đổi sang DB thử riêng. |
-
-Giao diện PHP gọi FastAPI để lưu cấu hình website, biên dịch ngôn ngữ, Excel sản phẩm và các thao tác AI. Biên dịch ngôn ngữ đang bật ở cấu hình local và chỉ ghi các tệp PHP ngôn ngữ trong checkout; form thêm/sửa/xóa dòng dịch vẫn dùng luồng PHP cũ. Lưu cấu hình website và Excel import/export thật vẫn bị khóa cho tới khi cấu hình DB thử riêng. Form import nhận `.xls` và `.xlsx`, có chế độ kiểm tra mặc định chỉ đọc DB và không ghi dữ liệu.
-
-Các endpoint quản trị yêu cầu session/token admin hợp lệ. Xem chính xác trạng thái và điều kiện của từng chức năng tại [PARITY.md](PARITY.md).
-
-## Cấu hình AI và OneSignal
-
-Nhập khóa trong trang quản trị. API mã hóa credential AES-GCM dưới `sota_api/.runtime`, dùng `AI_SETTINGS_SECRET` hoặc `JWT_SECRET` làm khóa mã hóa. File runtime được tạo với quyền chỉ chủ sở hữu đọc/ghi. API chỉ trả trạng thái đã cấu hình và vài ký tự cuối đã che; không ghi key ra log.
-
-AI hỗ trợ OpenAI, Google, Anthropic và endpoint tương thích OpenAI. Với endpoint tùy chọn, API yêu cầu HTTPS, chặn địa chỉ IP riêng/loopback/link-local và không theo redirect. OneSignal cần App ID và REST API key hợp lệ để gửi thật.
-
-## Quy tắc an toàn chính
-
-- Cookie yêu cầu same-origin/CSRF; CORS chỉ cho origin trong `TRUSTED_ORIGINS`.
-- Request bị giới hạn kích thước; upload bị giới hạn 25 MB và kiểm tra phần mở rộng lẫn nội dung.
-- API không trả mật khẩu/hash/session/token qua CRUD chung. Mật khẩu FastAPI dùng PBKDF2-SHA256.
-- elFinder chặn symlink, path traversal, mục ẩn và executable web trong upload. FTP mặc định cần FTPS hoặc allowlist host trong `SOTA_FTP_ALLOWED_HOSTS`; tùy chọn FTP thường phải bật rõ bằng `SOTA_FTP_ALLOW_INSECURE=true`.
-- FTP mount gắn với admin hiện tại, hết hạn sau 2 giờ và bị giới hạn 2.000 mục/100 MB cho copy và traversal. Archive có giới hạn số file và tổng dung lượng bung.
-- Không thể xóa/tắt tài khoản quản trị đang đăng nhập hoặc quản trị viên đang hoạt động cuối cùng.
-
-## Mật khẩu admin PHP hiện tại
-
-PHP cũ dùng `md5(secret + password + salt)`, nhưng checkout này từng sinh `secret` và `salt` ngẫu nhiên khi nạp cấu hình nên không thể kiểm tra hash cũ ổn định. Database trong `.env` đã có `password_hash_v2`; một tài khoản admin FastAPI riêng đã được tạo và luồng đăng nhập/đổi mật khẩu API đã kiểm tra. Tài khoản admin PHP cũ không bị đổi. SMTP chưa cấu hình nên yêu cầu đặt lại mật khẩu chỉ trả phản hồi chung, chưa gửi được email.
-
-## Vận hành Đăng bài Mạng xã hội (Social Publishing)
-
-### 1. Sao lưu và chạy Migration
-
-Trước khi chạy migration trên MySQL, luôn sao lưu dữ liệu và đối chiếu `DB_PREFIX` trong `.env` (mặc định là `table_`; nếu khác `table_` cần đổi tiền tố bảng trong file SQL tương ứng):
+Điền cấu hình CSDL và secret trong file `.env` của thư mục `sota_api`, sau đó chạy API.
 
 ```bash
-mysqldump --single-transaction --routines --triggers -u <DB_USER> -p <DB_NAME> > backup_before_002_social.sql
-mysql -u <DB_USER> -p <DB_NAME> < sota_api/migrations/002_social_publishing.sql
+python -m uvicorn app:app --reload --host 127.0.0.1 --port 8101
 ```
 
-### 2. Khóa mã hóa Token AEAD và xoay khóa (Key Rotation)
+### 2. Chạy giao diện React
 
-- Khai báo `SOCIAL_TOKEN_ENCRYPTION_KEY` riêng biệt (tối thiểu 32 byte ngẫu nhiên, không dùng chung với `JWT_SECRET`).
-- Khi cần xoay khóa không gián đoạn, đặt theo định dạng keyring với khóa mới đứng đầu:
-  `SOCIAL_TOKEN_ENCRYPTION_KEY=v2:<khóa_mới_tối_thiểu_32_byte>,v1:<khóa_cũ_tối_thiểu_32_byte>`
-- Gọi `POST /api/admin/social/accounts/{account_id}/refresh-capabilities` cho từng tài khoản đã kết nối để giải mã bằng `v1` và mã hóa lại sang `v2`. Sau khi toàn bộ hàng trong `table_social_accounts` có `token_key_version=2`, có thể bỏ `v1` khỏi `.env`.
-
-### 3. Chạy Worker hàng đợi MySQL
-
-Việc đăng bài, kiểm tra trạng thái (`poll_status`) và xóa bài trên nền tảng chạy qua tiến trình worker độc lập dùng cơ chế claim lease nguyên tử trên `table_social_jobs`:
+Mở terminal khác ở thư mục gốc của project.
 
 ```bash
-cd sota_api
-# Chạy một lượt các job đến hạn rồi thoát (phù hợp kiểm thử/cron):
+cd sota_admin
+npm ci
+npm run dev
+```
+
+Mặc định Vite chạy ở `http://127.0.0.1:5173` và proxy `/api` tới `http://127.0.0.1:8101`. Có thể đổi đích proxy bằng `SOTA_API_PROXY_TARGET`.
+
+Kiểm tra nhanh API bằng các request chỉ đọc.
+
+```bash
+curl http://127.0.0.1:8101/api/health
+curl http://127.0.0.1:8101/api/health/db
+```
+
+Trong development, tài liệu OpenAPI có tại `/docs`, `/redoc` và `/openapi.json`. Backend tắt các route tài liệu này khi `APP_ENV=production`.
+
+## Build và phục vụ
+
+Lệnh `npm run build` chạy TypeScript rồi build Vite vào `../sota`. Cấu hình đặt `emptyOutDir: true`, nên build sẽ xóa nội dung cũ trong `sota/` trước khi tạo bản mới. Hãy sao lưu hoặc xác nhận thư mục đích trước khi chạy. Không dùng lệnh này nếu muốn giữ nguyên bundle hiện tại.
+
+Build có thể được phục vụ như static files dưới `/sota/`. Nếu triển khai API ở dịch vụ riêng, cấu hình reverse proxy để `/api` đi tới FastAPI. Giữ giao diện và API cùng origin nếu có thể, đồng thời cấu hình đúng `TRUSTED_ORIGINS`.
+
+`npm run preview` phục vụ bản tĩnh ở port 4173. Proxy khai báo trong `server.proxy` chỉ áp dụng cho Vite dev server. Khi dùng preview, cần có reverse proxy hoặc cấu hình API endpoint phù hợp.
+
+## Cấu hình, dữ liệu và migration
+
+`sota_api/env.example` là file mẫu. Tên file hiện tại là `env.example`, không phải `.env.example`. Không commit `.env` hoặc dữ liệu trong thư mục `sota_api/.runtime/`. Các secret provider và khóa mã hóa phải được giữ riêng theo môi trường.
+
+Database dùng MySQL/MariaDB. `DB_PREFIX` mặc định trong file mẫu là `table_`. Hãy kiểm tra schema và prefix thực tế trước khi dùng migration.
+
+| Cờ trong `env.example` | Giá trị mẫu | Phạm vi |
+| --- | --- | --- |
+| `SOTA_PRODUCT_IMPORT_ENABLED` | `false` | Import sản phẩm. |
+| `SOTA_PRODUCT_EXPORT_ENABLED` | `false` | Export sản phẩm. |
+| `SOTA_LANGUAGE_TOOLS_ENABLED` | `false` | Công cụ ngôn ngữ và resource `lang`. |
+| `SOTA_LANGUAGE_COMPILE_ENABLED` | `false` | Compile file ngôn ngữ. |
+| `SOTA_SITE_SETTINGS_WRITE_ENABLED` | `false` | Ghi cấu hình website. |
+| `SOTA_ELFINDER_ENABLED` | `true` | Bật connector elFinder. |
+
+Đây là giá trị mẫu. Cấu hình thực tế được đọc từ môi trường chạy API và có thể khác. API module config trả trạng thái feature cho giao diện.
+
+Thư mục `migrations/` có hai migration hiện tại.
+
+- `001_add_password_hash_v2.sql` thêm cột hash mật khẩu mới vào bảng user.
+- `002_social_publishing.sql` tạo schema cho tài khoản, bài đăng, target, job, OAuth state, share package và audit log mạng xã hội.
+
+Sao lưu CSDL trước khi chạy migration. Nếu `DB_PREFIX` khác `table_`, rà lại tên bảng trong SQL trước khi áp dụng. Migration không được chạy tự động khi khởi động API.
+
+Production cần `APP_ENV=production`, `JWT_SECRET` ngẫu nhiên tối thiểu 32 byte, `COOKIE_SECURE=true`, thông tin CSDL đầy đủ, `TRUSTED_ORIGINS` là origin HTTPS cụ thể và `PUBLIC_BASE_URL` HTTPS hợp lệ. AI, SMTP, OneSignal và OAuth cần credential riêng nếu sử dụng. Việc tích hợp provider cần được xác minh bằng credential và môi trường tương ứng.
+
+Social publishing dùng tiến trình worker riêng. Chạy từ thư mục `sota_api`.
+
+```bash
 .venv/bin/python -m social_worker --once
-
-# Chạy liên tục dưới systemd / supervisor:
 .venv/bin/python -m social_worker --interval 5 --lease-seconds 90 --batch-size 10
 ```
 
-### 4. Callback OAuth, Domain Media và giới hạn từng nền tảng
+Lệnh đầu xử lý một lượt job đến hạn. Lệnh thứ hai chạy worker liên tục và phù hợp để quản lý bằng supervisor trong môi trường triển khai.
 
-- **Callback URL cố định** đăng ký trên Developer Portal:
-  - Zalo OA: `<API_PUBLIC_BASE_URL>/api/social/oauth/zalo_oa/callback`
-  - Facebook Page: `<API_PUBLIC_BASE_URL>/api/social/oauth/facebook_page/callback`
-  - TikTok: `<API_PUBLIC_BASE_URL>/api/social/oauth/tiktok/callback`
-- Khai báo danh sách URL frontend nhận redirect sau OAuth trong `SOCIAL_OAUTH_REDIRECT_ALLOWLIST` và domain HTTPS phục vụ tệp media trong `SOCIAL_MEDIA_PUBLIC_BASE_URL`.
-- **Giới hạn quyền thực tế**:
-  - **Zalo cá nhân**: Tuyệt đối không nhận số điện thoại/mật khẩu và không tự động đăng. Hệ thống tạo gói chia sẻ có thời hạn kèm mã QR (`POST /api/admin/social/targets/{id}/share-package`) mở trang Mobile Web Share để nhân sự copy chữ + đẩy ảnh gốc sang ứng dụng Zalo và xác nhận thủ công. Có thể thu hồi mã QR tức thì qua `DELETE /api/admin/social/share-packages/{package_id}`.
-  - **Zalo OA**: Yêu cầu tiêu đề (`<= 150` ký tự), mô tả tóm tắt (`<= 300` ký tự) và ảnh bìa HTTPS.
-  - **Facebook Page**: Yêu cầu Page task `CREATE_CONTENT` và quyền `pages_manage_posts`. Xóa bài qua API chỉ bật khi `META_APP_DELETE_API_APPROVED=true`; mặc định trả `409 manual_required` kèm liên kết để xóa trong Meta Business Suite, không đánh dấu xóa giả trong DB.
-  - **TikTok**: Tách độc lập `video.publish`, `video.upload`, `video.list`, `video.manage`. Khi `TIKTOK_APP_AUDIT_APPROVED=false`, hệ thống chặn đăng trực tiếp `PUBLIC_TO_EVERYONE`. Đăng ảnh/video `PULL_FROM_URL` bắt buộc URL thuộc prefix HTTPS đã xác minh trong `TIKTOK_VERIFIED_MEDIA_PREFIXES` (ảnh `.png` nội bộ sẽ được worker tự động chuyển sang `.jpg` trong `upload/social/`).
-  - **AI Gợi ý & Tạo ảnh**: `generate-copy` chỉ trả JSON gợi ý, không tự ghi đè bài hay tự đăng; `generate-image` gọi API sinh ảnh thật (Google Imagen/Gemini Image hoặc OpenAI Images, có thể ghi đè qua `SOCIAL_IMAGE_PROVIDER` / `SOCIAL_IMAGE_MODEL` / `SOCIAL_IMAGE_API_KEY`) và lưu tệp đã kiểm tra chữ ký vào `upload/social/`.
+### Lưu media social trên Cloudflare R2
 
-### 5. Khôi phục Job bị kẹt và xử lý lỗi hàng đợi
+Sota có thể mirror tệp trong thư mục `upload/social/` sang R2. Bản local vẫn được giữ để Sota Admin xem và quản lý. Worker kiểm tra object trên R2 trước khi tạo URL gửi cho nền tảng, gồm cả media cũ được lưu local trước khi bật R2.
 
-- Nếu worker dừng đột ngột khi đang xử lý (`state='running'`), sau khi `lease_until` hết hạn worker kế tiếp sẽ tự nhận lại job. Trước khi gọi nền tảng, worker kiểm tra `external_post_id` và `provider_publish_id` trên target để đối chiếu/poll trạng thái thay vì gửi đăng lặp lại.
-- Job chưa chạy (`state='queued'`) có thể hủy qua `POST /api/admin/social/jobs/{job_id}/cancel`.
-- Lỗi tạm thời (timeout, HTTP 429, 5xx) tự thử lại theo exponential backoff tới `max_attempts` rồi chuyển sang `dead_letter`; lỗi quyền hoặc dữ liệu dừng ngay ở `failed`. Sau khi khắc phục quyền/cấu hình, dùng `POST /api/admin/social/targets/{target_id}/retry` để xếp hàng lại.
+1. Cài dependency bằng `pip install -r requirements.txt` rồi khởi động lại API và worker.
+2. Trong Sota Admin, mở **Mạng xã hội → Cấu hình**. Nhập R2 S3 API Endpoint, bucket, Access Key ID và Secret Access Key.
+3. Bật public access cho bucket bằng `r2.dev` để thử hoặc gắn custom domain. Nhập URL public của bucket vào `SOCIAL_MEDIA_PUBLIC_BASE_URL` trong cùng trang cấu hình. Đây là domain dùng để đọc object, khác S3 API Endpoint dùng để ghi object.
+4. Dùng token Object Read & Write giới hạn cho bucket social. Không đưa key vào Git, issue hay chat. Nếu key bị lộ, thu hồi và tạo key mới.
+5. Tải ảnh qua trình soạn bài social. Sota trả trạng thái lưu local/R2. Khi đăng, URL được tạo theo object key `upload/social/<filename>`.
 
+Endpoint S3 cần có dạng `https://<account-id>.r2.cloudflarestorage.com`, còn tên bucket nhập riêng. Tham khảo hướng dẫn [Boto3 với R2](https://developers.cloudflare.com/r2/examples/aws/boto3/) và [public buckets](https://developers.cloudflare.com/r2/buckets/public-buckets/).
 
+Kiểm thử offline cho adapter R2 chạy bằng lệnh sau. Các test dùng fake client nên không gọi Cloudflare hay Zalo.
+
+```bash
+PYTHONPATH=. .venv/bin/python -m unittest discover -s tests -v
+```
+
+## Kiểm tra và giới hạn đã biết
+
+- `sota_api/PARITY.md` là tài liệu từ giai đoạn chuyển tiếp PHP. Nội dung trong đó còn mô tả giao diện PHP cũ và không phản ánh kiến trúc React hiện tại.
+- TypeScript check và Vite production build thành công. Vite cảnh báo bundle JavaScript lớn hơn ngưỡng 500 kB.
+- Route introspection tìm thấy 107 API route registrations. 19 file Python trong source API đã parse thành công. API health, DB health, trang `/sota/`, JavaScript và CSS đang trả HTTP 200 ở môi trường local được kiểm tra.
+- Vite cảnh báo bundle JavaScript lớn hơn ngưỡng 500 kB. Build vẫn thành công.
+- R2 test suite xác nhận cấu hình partial, mã hóa secret, URL object và logic PUT/HEAD bằng fake client. Tích hợp R2/Zalo trực tiếp chưa được xác minh trong lượt này vì môi trường hiện tại chưa cài boto3 và không kết nối được PyPI.

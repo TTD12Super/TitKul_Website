@@ -14,6 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 ENV_PATH = ROOT / ".env"
 PUBLIC_SELECT_TABLES = ("product", "news", "news_list", "gallery", "photo", "static")
 PUBLIC_INSERT_TABLES = ("contact", "newsletter")
+PUBLIC_TELEMETRY_GRANTS: tuple[tuple[str, str], ...] = (
+    ("counter", "SELECT, INSERT, DELETE"),
+    ("user_online", "SELECT, INSERT, UPDATE, DELETE"),
+)
 PUBLIC_CONFIG_VIEW = "titkul_public_api_config"
 
 
@@ -59,6 +63,10 @@ def build_grant_statements(schema: str, prefix: str, user: str, host: str) -> li
     statements.extend(
         f"GRANT INSERT ON {database}.{quote_identifier(prefix + name)} TO {account}"
         for name in PUBLIC_INSERT_TABLES
+    )
+    statements.extend(
+        f"GRANT {privileges} ON {database}.{quote_identifier(prefix + name)} TO {account}"
+        for name, privileges in PUBLIC_TELEMETRY_GRANTS
     )
     return statements
 

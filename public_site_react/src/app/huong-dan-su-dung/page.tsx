@@ -1,5 +1,10 @@
 import type { Metadata } from "next";
-import { ArticleCollectionRoute, type ArticleSearchParams } from "@/components/ArticleCollectionRoute";
+import { GuideLibraryPage, apiGuideResources } from "@/components/GuideLibraryPage";
+import { getPublicLanguage } from "@/lib/language";
 
 export const metadata: Metadata = { title: "Hướng dẫn sử dụng", alternates: { canonical: "/huong-dan-su-dung" } };
-export default function GuidesRoute({ searchParams }: { searchParams: ArticleSearchParams }) { return <ArticleCollectionRoute type="huong-dan" searchParams={searchParams} />; }
+export default async function GuidesRoute() {
+  const language = await getPublicLanguage();
+  const apiResources = await apiGuideResources(language);
+  return <GuideLibraryPage apiResources={apiResources} />;
+}

@@ -9,6 +9,7 @@ import secrets
 import socket
 import ssl
 import tempfile
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -16,9 +17,12 @@ from pathlib import Path
 from typing import Any
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from dotenv import load_dotenv
 from fastapi import HTTPException
 
 from smtp_service import HOSTNAME_LABEL_RE, _is_public_ip
+
+load_dotenv(Path(__file__).with_name(".env"))
 
 
 AI_CONFIG_PATH = Path(__file__).resolve().parent / ".runtime" / "ai-provider.enc"
@@ -30,6 +34,9 @@ PROVIDER_BASE_URLS = {
     "anthropic": "https://api.anthropic.com/v1",
 }
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+_SETTINGS_CACHE_LOCK = threading.Lock()
+_AI_ENCRYPTED_CACHE: dict[str, Any] = {"sig": None, "data": None}
+_INTEGRATION_ENCRYPTED_CACHE: dict[str, Any] = {"sig": None, "data": None}
 
 
 def _encryption_key() -> bytes:
@@ -50,23 +57,38 @@ def _default_settings() -> dict[str, str]:
     return {
         "provider": provider,
         "model": default_model,
+        "image_model": os.getenv("SOCIAL_IMAGE_MODEL", "").strip(),
         "base_url": os.getenv("AI_BASE_URL", "").strip().rstrip("/"),
         "api_key": os.getenv("AI_API_KEY", legacy_key).strip(),
     }
 
 
 def _read_encrypted() -> dict[str, str] | None:
-    if not AI_CONFIG_PATH.exists():
+    try:
+        st = AI_CONFIG_PATH.stat()
+    except FileNotFoundError:
+        with _SETTINGS_CACHE_LOCK:
+            _AI_ENCRYPTED_CACHE["sig"] = None
+            _AI_ENCRYPTED_CACHE["data"] = None
         return None
+    key = _encryption_key()
+    sig = (str(AI_CONFIG_PATH), st.st_mtime_ns, st.st_size, key)
+    with _SETTINGS_CACHE_LOCK:
+        if _AI_ENCRYPTED_CACHE["sig"] == sig and isinstance(_AI_ENCRYPTED_CACHE["data"], dict):
+            return dict(_AI_ENCRYPTED_CACHE["data"])
     try:
         raw = AI_CONFIG_PATH.read_bytes()
         if len(raw) < 13 or raw[:4] != b"SAI1":
             raise ValueError("invalid settings file")
-        plain = AESGCM(_encryption_key()).decrypt(raw[4:16], raw[16:], b"sota-ai-provider-settings-v1")
+        plain = AESGCM(key).decrypt(raw[4:16], raw[16:], b"sota-ai-provider-settings-v1")
         value = json.loads(plain)
         if not isinstance(value, dict):
             raise ValueError("invalid settings value")
-        return {key: str(value.get(key, "")) for key in ("provider", "model", "base_url", "api_key")}
+        parsed = {field: str(value.get(field, "")) for field in ("provider", "model", "image_model", "base_url", "api_key")}
+        with _SETTINGS_CACHE_LOCK:
+            _AI_ENCRYPTED_CACHE["sig"] = sig
+            _AI_ENCRYPTED_CACHE["data"] = dict(parsed)
+        return parsed
     except HTTPException:
         raise
     except Exception as exc:
@@ -82,6 +104,7 @@ def get_ai_settings() -> dict[str, str]:
     return {
         "provider": provider,
         "model": settings.get("model", "").strip(),
+        "image_model": settings.get("image_model", "").strip(),
         "base_url": settings.get("base_url", "").strip().rstrip("/"),
         "api_key": settings.get("api_key", "").strip(),
     }
@@ -93,6 +116,7 @@ def public_ai_settings(settings: dict[str, str] | None = None) -> dict[str, Any]
     return {
         "provider": settings.get("provider", "openai"),
         "model": settings.get("model", ""),
+        "image_model": settings.get("image_model", ""),
         "base_url": settings.get("base_url", ""),
         "has_api_key": bool(key),
         "api_key_hint": ("••••" + key[-4:]) if key else "",
@@ -103,6 +127,11 @@ def save_ai_settings(payload: dict[str, Any]) -> dict[str, Any]:
     current = get_ai_settings()
     provider = str(payload.get("provider", current["provider"])).strip().lower()
     model = str(payload.get("model", current["model"])).strip()
+    raw_image_model = payload.get("image_model")
+    if raw_image_model is None:
+        image_model = "" if provider != current["provider"] else current.get("image_model", "")
+    else:
+        image_model = str(raw_image_model).strip()
     base_url = str(payload.get("base_url", current["base_url"])).strip().rstrip("/")
     new_key = payload.get("api_key")
     clear_key = bool(payload.get("clear_api_key", False))
@@ -111,6 +140,8 @@ def save_ai_settings(payload: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail="Nhà cung cấp AI không được hỗ trợ")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}", model):
         raise HTTPException(status_code=422, detail="Tên mô hình không hợp lệ")
+    if image_model and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}", image_model):
+        raise HTTPException(status_code=422, detail="Tên mô hình tạo ảnh không hợp lệ")
     if provider == "openai_compatible":
         if not base_url:
             raise HTTPException(status_code=422, detail="Nhập địa chỉ API tương thích OpenAI")
@@ -126,7 +157,7 @@ def save_ai_settings(payload: dict[str, Any]) -> dict[str, Any]:
         if len(api_key) < 8 or len(api_key) > 4096 or any(ord(char) < 33 for char in api_key):
             raise HTTPException(status_code=422, detail="API key không hợp lệ")
 
-    value = {"provider": provider, "model": model, "base_url": base_url, "api_key": api_key}
+    value = {"provider": provider, "model": model, "image_model": image_model, "base_url": base_url, "api_key": api_key}
     plain = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
     nonce = secrets.token_bytes(12)
     encrypted = b"SAI1" + nonce + AESGCM(_encryption_key()).encrypt(nonce, plain, b"sota-ai-provider-settings-v1")
@@ -140,6 +171,9 @@ def save_ai_settings(payload: dict[str, Any]) -> dict[str, Any]:
             output.write(encrypted)
         os.replace(temporary, AI_CONFIG_PATH)
         os.chmod(AI_CONFIG_PATH, 0o600)
+        with _SETTINGS_CACHE_LOCK:
+            _AI_ENCRYPTED_CACHE["sig"] = None
+            _AI_ENCRYPTED_CACHE["data"] = None
     except Exception:
         temporary.unlink(missing_ok=True)
         raise
@@ -147,21 +181,37 @@ def save_ai_settings(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _read_integration_settings() -> dict[str, str]:
-    if not INTEGRATION_CONFIG_PATH.exists():
+    try:
+        st = INTEGRATION_CONFIG_PATH.stat()
+    except FileNotFoundError:
+        with _SETTINGS_CACHE_LOCK:
+            _INTEGRATION_ENCRYPTED_CACHE["sig"] = None
+            _INTEGRATION_ENCRYPTED_CACHE["data"] = None
         return {
             "onesignal_app_id": os.getenv("ONESIGNAL_APP_ID", "").strip(),
             "onesignal_rest_api_key": os.getenv("ONESIGNAL_REST_API_KEY", "").strip(),
         }
+    key = _encryption_key()
+    sig = (str(INTEGRATION_CONFIG_PATH), st.st_mtime_ns, st.st_size, key)
+    with _SETTINGS_CACHE_LOCK:
+        if _INTEGRATION_ENCRYPTED_CACHE["sig"] == sig and isinstance(_INTEGRATION_ENCRYPTED_CACHE["data"], dict):
+            return dict(_INTEGRATION_ENCRYPTED_CACHE["data"])
     try:
         raw = INTEGRATION_CONFIG_PATH.read_bytes()
-        plain = AESGCM(_encryption_key()).decrypt(raw[4:16], raw[16:], b"sota-integration-settings-v1")
+        if len(raw) < 32 or raw[:4] != b"SAI1":
+            raise ValueError("invalid integration settings file")
+        plain = AESGCM(key).decrypt(raw[4:16], raw[16:], b"sota-integration-settings-v1")
         value = json.loads(plain)
         if not isinstance(value, dict):
             raise ValueError("invalid settings value")
-        return {
+        parsed = {
             "onesignal_app_id": str(value.get("onesignal_app_id", "")),
             "onesignal_rest_api_key": str(value.get("onesignal_rest_api_key", "")),
         }
+        with _SETTINGS_CACHE_LOCK:
+            _INTEGRATION_ENCRYPTED_CACHE["sig"] = sig
+            _INTEGRATION_ENCRYPTED_CACHE["data"] = dict(parsed)
+        return parsed
     except HTTPException:
         raise
     except Exception as exc:
@@ -211,6 +261,9 @@ def save_onesignal_settings(payload: dict[str, Any]) -> dict[str, Any]:
             output.write(encrypted)
         os.replace(temporary, INTEGRATION_CONFIG_PATH)
         os.chmod(INTEGRATION_CONFIG_PATH, 0o600)
+        with _SETTINGS_CACHE_LOCK:
+            _INTEGRATION_ENCRYPTED_CACHE["sig"] = None
+            _INTEGRATION_ENCRYPTED_CACHE["data"] = None
     except Exception:
         temporary.unlink(missing_ok=True)
         raise
@@ -344,6 +397,39 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
         )
 
 
+def _sanitize_upstream_ai_error(raw_body: bytes, status_code: int) -> str:
+    msg = ""
+    if raw_body:
+        try:
+            parsed = json.loads(raw_body.decode("utf-8", errors="replace"))
+            if isinstance(parsed, dict):
+                err = parsed.get("error")
+                if isinstance(err, dict) and isinstance(err.get("message"), str):
+                    msg = err["message"].strip()
+                elif isinstance(parsed.get("message"), str):
+                    msg = parsed["message"].strip()
+        except Exception:
+            msg = ""
+    if msg:
+        msg = re.sub(r"(sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{12,}|Bearer\s+\S+)", "[REDACTED]", msg)
+        msg = " ".join(msg.split())[:200]
+    if status_code in {401, 403}:
+        return "API key AI không hợp lệ hoặc không có quyền truy cập mô hình đã chọn."
+    if status_code == 429:
+        return "Nhà cung cấp AI đang giới hạn tốc độ hoặc hết hạn mức quota (HTTP 429)."
+    if status_code == 404:
+        return f"Không tìm thấy mô hình AI hoặc đường dẫn API (HTTP 404){f': {msg}' if msg else ''}."
+    if status_code == 400 and msg:
+        return f"Yêu cầu AI bị từ chối (HTTP 400): {msg}"
+    return "Nhà cung cấp AI không trả lời được; kiểm tra API key, mô hình và địa chỉ API"
+
+
+class _AIUpstreamHTTPError(HTTPException):
+    def __init__(self, *, status_code: int, upstream_status: int, detail: str) -> None:
+        super().__init__(status_code=status_code, detail=detail)
+        self.upstream_status = upstream_status
+
+
 def _request_json(url: str, method: str, headers: dict[str, str], body: dict[str, Any] | None = None, allow_custom: bool = False) -> dict[str, Any]:
     parsed, pinned_ips = validate_provider_url(url, allow_custom)
     request = urllib.request.Request(
@@ -360,7 +446,19 @@ def _request_json(url: str, method: str, headers: dict[str, str], body: dict[str
     try:
         with opener.open(request, timeout=60) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
+    except urllib.error.HTTPError as exc:
+        err_body = b""
+        try:
+            err_body = exc.read(16 * 1024)
+        except Exception:
+            err_body = b""
+        mapped_status = 429 if exc.code == 429 else 502
+        raise _AIUpstreamHTTPError(
+            status_code=mapped_status,
+            upstream_status=int(exc.code),
+            detail=_sanitize_upstream_ai_error(err_body, int(exc.code)),
+        ) from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise HTTPException(status_code=502, detail="Nhà cung cấp AI không trả lời được; kiểm tra API key, mô hình và địa chỉ API") from exc
     if len(raw) > MAX_RESPONSE_BYTES:
         raise HTTPException(status_code=502, detail="Phản hồi từ nhà cung cấp AI vượt giới hạn")
@@ -442,22 +540,38 @@ def generate_text(prompt: str) -> str:
         except (KeyError, TypeError):
             raise HTTPException(status_code=502, detail="Anthropic trả về cấu trúc nội dung không hợp lệ")
     elif provider == "openai":
-        result = _request_json(
-            base + "/responses",
-            "POST",
-            _headers(settings),
-            {"model": model, "input": prompt, "max_output_tokens": 4096, "store": False},
-        )
+        value = ""
         try:
-            value = str(result.get("output_text", ""))
+            result = _request_json(
+                base + "/responses",
+                "POST",
+                _headers(settings),
+                {"model": model, "input": prompt, "max_output_tokens": 4096, "store": False},
+            )
+            raw_out = result.get("output_text")
+            value = raw_out if isinstance(raw_out, str) else ""
             if not value:
                 value = "".join(
-                    str(part.get("text", ""))
+                    str(part.get("text") or "")
                     for item in result.get("output", []) if isinstance(item, dict)
-                    for part in item.get("content", []) if isinstance(part, dict) and part.get("type") == "output_text"
+                    for part in item.get("content", [])
+                    if isinstance(part, dict) and part.get("type") in {"output_text", "text"}
                 )
-        except (AttributeError, TypeError):
-            raise HTTPException(status_code=502, detail="OpenAI trả về cấu trúc nội dung không hợp lệ")
+        except _AIUpstreamHTTPError as exc:
+            if exc.upstream_status not in {400, 404}:
+                raise
+        if not value:
+            chat_res = _request_json(
+                base + "/chat/completions",
+                "POST",
+                _headers(settings),
+                {"model": model, "messages": [{"role": "user", "content": prompt}], "max_completion_tokens": 4096},
+            )
+            try:
+                message = chat_res["choices"][0]["message"]["content"]
+                value = message if isinstance(message, str) else "".join(str(part.get("text", "")) for part in message if isinstance(part, dict))
+            except (KeyError, IndexError, TypeError):
+                raise HTTPException(status_code=502, detail="OpenAI trả về cấu trúc nội dung không hợp lệ")
     else:
         result = _request_json(
             base + "/chat/completions",

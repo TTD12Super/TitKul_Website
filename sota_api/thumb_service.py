@@ -3,13 +3,16 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import secrets
 import stat
+import threading
 import warnings
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from fastapi import HTTPException
 from PIL import Image, ImageOps
@@ -47,6 +50,93 @@ WATERMARK_QUERY_MAP: dict[str, str] = {
 THUMB_SPEC_RE = re.compile(r"^([0-9]{1,4})x([0-9]{1,4})x([123])$")
 MAX_IMAGE_PIXELS_LIMIT = 20_000_000
 MAX_AUTO_DIMENSION = 4096
+
+def _parse_positive_float_env(name: str, default: float) -> float:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        parsed = float(raw)
+        return parsed if math.isfinite(parsed) and parsed > 0 else default
+    except ValueError:
+        return default
+
+
+def _parse_positive_int_env(name: str, default: int) -> int:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        parsed = int(raw)
+        return parsed if parsed >= 1 else default
+    except ValueError:
+        return default
+
+
+IMAGE_PROCESS_TIMEOUT_SECONDS = _parse_positive_float_env("SOTA_IMAGE_PROCESS_TIMEOUT", 15.0)
+IMAGE_PROCESS_BUSY_DETAIL = "Máy chủ đang xử lý nhiều hình ảnh cùng lúc, vui lòng thử lại"
+IMAGE_PROCESS_SEMAPHORE = threading.BoundedSemaphore(_parse_positive_int_env("SOTA_IMAGE_CONCURRENCY", 4))
+_IMAGE_GUARD_LOCAL = threading.local()
+
+_THUMB_SINGLEFLIGHT_MASTER_LOCK = threading.Lock()
+_THUMB_SINGLEFLIGHT_LOCKS: dict[str, tuple[threading.Lock, int]] = {}
+
+
+@contextmanager
+def image_process_guard(
+    timeout_sec: float | None = None,
+    semaphore: threading.BoundedSemaphore | None = None,
+) -> Iterator[None]:
+    sem = semaphore if semaphore is not None else IMAGE_PROCESS_SEMAPHORE
+    held: set[int] | None = getattr(_IMAGE_GUARD_LOCAL, "held", None)
+    if held is None:
+        held = set()
+        _IMAGE_GUARD_LOCAL.held = held
+    sem_id = id(sem)
+    if sem_id in held:
+        yield
+        return
+    wait_timeout = IMAGE_PROCESS_TIMEOUT_SECONDS if timeout_sec is None else timeout_sec
+    if not sem.acquire(timeout=wait_timeout):
+        raise HTTPException(status_code=503, detail=IMAGE_PROCESS_BUSY_DETAIL)
+    held.add(sem_id)
+    try:
+        yield
+    finally:
+        held.discard(sem_id)
+        sem.release()
+
+
+@contextmanager
+def thumb_singleflight_lock(cache_key: str) -> Iterator[None]:
+    with _THUMB_SINGLEFLIGHT_MASTER_LOCK:
+        existing = _THUMB_SINGLEFLIGHT_LOCKS.get(cache_key)
+        if existing is None:
+            key_lock = threading.Lock()
+            _THUMB_SINGLEFLIGHT_LOCKS[cache_key] = (key_lock, 1)
+        else:
+            key_lock, refcount = existing
+            _THUMB_SINGLEFLIGHT_LOCKS[cache_key] = (key_lock, refcount + 1)
+    key_lock.acquire()
+    try:
+        yield
+    finally:
+        with _THUMB_SINGLEFLIGHT_MASTER_LOCK:
+            try:
+                current = _THUMB_SINGLEFLIGHT_LOCKS.get(cache_key)
+                if current is not None and current[0] is key_lock:
+                    _, refcount = current
+                    if refcount <= 1:
+                        _THUMB_SINGLEFLIGHT_LOCKS.pop(cache_key, None)
+                    else:
+                        _THUMB_SINGLEFLIGHT_LOCKS[cache_key] = (key_lock, refcount - 1)
+            finally:
+                key_lock.release()
+
+
+def thumb_singleflight_inflight_keys() -> int:
+    with _THUMB_SINGLEFLIGHT_MASTER_LOCK:
+        return len(_THUMB_SINGLEFLIGHT_LOCKS)
 
 
 def parse_thumb_spec(spec: str) -> tuple[int, int, int]:
@@ -228,12 +318,16 @@ def _apply_watermark_overlay(canvas: Image.Image, watermark_bytes: bytes, option
 
     width, height = canvas.size
     try:
-        opacity = min(100.0, max(0.0, float(config.get("opacity", 70))))
-        per = float(config.get("small_per" if min(width, height) <= 300 else "per", 2))
-        max_size = max(1, int(config.get("max", 600)))
-        min_size = max(1, int(config.get("min", 100)))
-        position = int(config.get("position", 1))
-    except (TypeError, ValueError):
+        raw_opacity = float(config.get("opacity", 70))
+        raw_per = float(config.get("small_per" if min(width, height) <= 300 else "per", 2))
+        if not (math.isfinite(raw_opacity) and math.isfinite(raw_per)):
+            raise ValueError("non-finite watermark options")
+        opacity = min(100.0, max(0.0, raw_opacity))
+        per = max(1.0, raw_per)
+        max_size = max(1, int(float(config.get("max", 600))))
+        min_size = max(1, int(float(config.get("min", 100))))
+        position = int(float(config.get("position", 1)))
+    except (TypeError, ValueError, OverflowError):
         opacity, per, max_size, min_size, position = 70.0, 2.0, 600, 100, 1
 
     if min_size > max_size:
@@ -286,55 +380,57 @@ def render_thumbnail_bytes(
     zoom: int,
     watermark_bytes: bytes | None = None,
     watermark_options: dict[str, Any] | None = None,
+    semaphore: threading.BoundedSemaphore | None = None,
 ) -> bytes:
-    src_rgba = _open_safe_rgba_image(source_bytes)
-    src_w, src_h = src_rgba.size
+    with image_process_guard(semaphore=semaphore):
+        src_rgba = _open_safe_rgba_image(source_bytes)
+        src_w, src_h = src_rgba.size
 
-    if width == 0:
-        target_h = height
-        target_w = max(1, min(MAX_AUTO_DIMENSION, round(src_w * height / src_h)))
-    elif height == 0:
-        target_w = width
-        target_h = max(1, min(MAX_AUTO_DIMENSION, round(src_h * width / src_w)))
-    else:
-        target_w = width
-        target_h = height
+        if width == 0:
+            target_h = height
+            target_w = max(1, min(MAX_AUTO_DIMENSION, round(src_w * height / src_h)))
+        elif height == 0:
+            target_w = width
+            target_h = max(1, min(MAX_AUTO_DIMENSION, round(src_h * width / src_w)))
+        else:
+            target_w = width
+            target_h = height
 
-    if zoom == 1:
-        canvas = ImageOps.fit(
-            src_rgba,
-            (target_w, target_h),
-            method=Image.Resampling.LANCZOS,
-            centering=(0.5, 0.5),
-        )
-    elif zoom == 2:
-        scale = min(target_w / src_w, target_h / src_h)
-        fit_w = max(1, min(target_w, round(src_w * scale)))
-        fit_h = max(1, min(target_h, round(src_h * scale)))
-        resized = src_rgba.resize((fit_w, fit_h), Image.Resampling.LANCZOS)
-        bg_color = (255, 255, 255, 255) if source_suffix in {".jpg", ".jpeg"} else (255, 255, 255, 0)
-        canvas = Image.new("RGBA", (target_w, target_h), bg_color)
-        offset = ((target_w - fit_w) // 2, (target_h - fit_h) // 2)
-        canvas.alpha_composite(resized, offset)
-    elif zoom == 3:
-        scale = min(target_w / src_w, target_h / src_h)
-        fit_w = max(1, round(src_w * scale))
-        fit_h = max(1, round(src_h * scale))
-        canvas = src_rgba.resize((fit_w, fit_h), Image.Resampling.LANCZOS)
-    else:
-        raise HTTPException(status_code=422, detail="Chế độ cắt/thu phóng thumbnail không hợp lệ")
+        if zoom == 1:
+            canvas = ImageOps.fit(
+                src_rgba,
+                (target_w, target_h),
+                method=Image.Resampling.LANCZOS,
+                centering=(0.5, 0.5),
+            )
+        elif zoom == 2:
+            scale = min(target_w / src_w, target_h / src_h)
+            fit_w = max(1, min(target_w, round(src_w * scale)))
+            fit_h = max(1, min(target_h, round(src_h * scale)))
+            resized = src_rgba.resize((fit_w, fit_h), Image.Resampling.LANCZOS)
+            bg_color = (255, 255, 255, 255) if source_suffix in {".jpg", ".jpeg"} else (255, 255, 255, 0)
+            canvas = Image.new("RGBA", (target_w, target_h), bg_color)
+            offset = ((target_w - fit_w) // 2, (target_h - fit_h) // 2)
+            canvas.alpha_composite(resized, offset)
+        elif zoom == 3:
+            scale = min(target_w / src_w, target_h / src_h)
+            fit_w = max(1, round(src_w * scale))
+            fit_h = max(1, round(src_h * scale))
+            canvas = src_rgba.resize((fit_w, fit_h), Image.Resampling.LANCZOS)
+        else:
+            raise HTTPException(status_code=422, detail="Chế độ cắt/thu phóng thumbnail không hợp lệ")
 
-    if watermark_bytes is not None:
-        canvas = _apply_watermark_overlay(canvas, watermark_bytes, watermark_options or {})
+        if watermark_bytes is not None:
+            canvas = _apply_watermark_overlay(canvas, watermark_bytes, watermark_options or {})
 
-    _, pil_format, _ = THUMB_OUTPUT_FORMATS[source_suffix]
-    output = io.BytesIO()
-    if pil_format == "JPEG":
-        rgb_bg = Image.new("RGB", canvas.size, (255, 255, 255))
-        rgb_bg.paste(canvas, mask=canvas.getchannel("A"))
-        rgb_bg.save(output, format="JPEG", quality=85, optimize=True)
-    elif pil_format == "WEBP":
-        canvas.save(output, format="WEBP", quality=85)
-    else:
-        canvas.save(output, format="PNG", optimize=True)
-    return output.getvalue()
+        _, pil_format, _ = THUMB_OUTPUT_FORMATS[source_suffix]
+        output = io.BytesIO()
+        if pil_format == "JPEG":
+            rgb_bg = Image.new("RGB", canvas.size, (255, 255, 255))
+            rgb_bg.paste(canvas, mask=canvas.getchannel("A"))
+            rgb_bg.save(output, format="JPEG", quality=85, optimize=True)
+        elif pil_format == "WEBP":
+            canvas.save(output, format="WEBP", quality=85)
+        else:
+            canvas.save(output, format="PNG", optimize=True)
+        return output.getvalue()

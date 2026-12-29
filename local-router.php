@@ -11,7 +11,7 @@ if (strpos(strtolower($normalizedPath), '/sota_api/') === 0 || strtolower($norma
 }
 $file = __DIR__ . $path;
 
-if (is_dir($file) && is_file(rtrim($file, '/\\') . '/index.php')) {
+if (is_dir($file) && (is_file(rtrim($file, '/\\') . '/index.php') || is_file(rtrim($file, '/\\') . '/index.html'))) {
     return false;
 }
 

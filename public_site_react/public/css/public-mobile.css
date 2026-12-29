@@ -145,16 +145,6 @@
   }
 }
 
-.tk-showcase-dialog .tk-cf-slide,
-.tk-showcase-dialog .tk-cf-slide.is-active {
-  position: relative;
-  top: auto;
-  left: auto;
-  z-index: 1;
-  transform: none;
-  margin: 0 auto;
-}
-
 .tk-showcase-dialog .tk-showcase-controls {
   isolation: isolate;
 }

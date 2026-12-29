@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { RebuildHomePage } from "@/components/RebuildHomePage";
-import { getHome } from "@/lib/publicApi";
+import { getHome, getStaticPage } from "@/lib/publicApi";
 import { getPublicLanguage } from "@/lib/language";
 
 export const metadata: Metadata = {
@@ -11,11 +11,9 @@ export const metadata: Metadata = {
 
 export default async function CurrentHome() {
   const language = await getPublicLanguage();
-  let data = null;
-  try {
-    data = await getHome("current", language);
-  } catch {
-    data = null;
-  }
-  return <RebuildHomePage data={data} />;
+  const [data, about] = await Promise.all([
+    getHome("current", language).catch(() => null),
+    getStaticPage("gioi-thieu", language).then((response) => response.item).catch(() => null),
+  ]);
+  return <RebuildHomePage data={data} about={about} />;
 }

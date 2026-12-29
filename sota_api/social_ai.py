@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import base64
+import functools
 import hashlib
 import http.client
 import io
@@ -10,11 +12,15 @@ import re
 import secrets
 import socket
 import ssl
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Lock
 from typing import Any, Callable
 
 import pymysql
@@ -22,7 +28,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from ai_provider import generate_text, get_ai_settings
+from ai_provider import generate_text, get_ai_settings, list_models
+from social_media_storage import (
+    R2StorageConfigurationError,
+    R2StorageUploadError,
+    ensure_16x9_image_bytes,
+    upload_media_to_r2,
+)
 from social_providers import ALL_SOCIAL_PLATFORMS, env_bool
 from social_providers.base import _NoRedirect, _PinnedHTTPSHandler, _resolve_pinned_public_ips
 from social_security import SocialAPIError, redact_sensitive_text, utc_now
@@ -37,6 +49,11 @@ MAX_IMAGE_PIXELS = 20_000_000
 MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 SCRIPT_STYLE_RE = re.compile(r"(?is)<(?:script|style)\b[^>]*>.*?</(?:script|style)>")
 HTML_TAG_RE = re.compile(r"(?s)<[^>]{1,400}>")
+
+_SOCIAL_AI_DEFAULT_CONCURRENCY = max(1, int((os.getenv("SOTA_SOCIAL_AI_CONCURRENCY") or "4").strip() or "4"))
+SOCIAL_AI_EXECUTOR = ThreadPoolExecutor(max_workers=_SOCIAL_AI_DEFAULT_CONCURRENCY, thread_name_prefix="social-ai")
+SOCIAL_AI_SEMAPHORE = threading.BoundedSemaphore(_SOCIAL_AI_DEFAULT_CONCURRENCY)
+SOCIAL_AI_ACQUIRE_TIMEOUT_SECONDS = 2.0
 
 
 def _clean_multiline_text(raw: Any, *, max_len: int) -> str:
@@ -81,11 +98,98 @@ def _clean_hashtags(raw_tags: Any, *, max_items: int = 12) -> list[str]:
     return out
 
 
-def _resolve_image_ai_credentials() -> tuple[str, str, str]:
+_IMAGE_MODEL_CACHE_LOCK = Lock()
+_IMAGE_MODEL_CACHE: dict[str, tuple[float, list[str]]] = {}
+_IMAGE_MODEL_CACHE_TTL_SECONDS = 600.0
+_DATED_MODEL_SUFFIX_RE = re.compile(r"-\d{4}-\d{2}-\d{2}$")
+
+
+def _is_image_capable_model_name(provider: str, model_name: str) -> bool:
+    clean = str(model_name or "").strip().lower()
+    if not clean or not MODEL_NAME_RE.fullmatch(model_name):
+        return False
+    if provider == "openai":
+        return (
+            clean.startswith(("gpt-image-", "dall-e-"))
+            and "audio" not in clean
+            and "realtime" not in clean
+        )
+    if provider == "google":
+        return clean.startswith("imagen-") or (clean.startswith("gemini-") and "image" in clean)
+    return False
+
+
+def _rank_image_models(provider: str, candidates: list[str]) -> list[str]:
+    unique = [m for m in dict.fromkeys(candidates) if _is_image_capable_model_name(provider, m)]
+    if provider == "openai":
+        preferred_exact = [
+            "gpt-image-2",
+            "gpt-image-2.6-flare",
+            "gpt-image-2.6-sunburst",
+            "gpt-image-2.5-flare",
+            "gpt-image-2.5-sunburst",
+            "gpt-image-1.5",
+            "gpt-image-1",
+            "dall-e-3",
+            "dall-e-2",
+        ]
+
+        def _openai_key(name: str) -> tuple[int, int, str]:
+            if name in preferred_exact:
+                return (0, preferred_exact.index(name), name)
+            is_dated = 1 if _DATED_MODEL_SUFFIX_RE.search(name) else 0
+            is_dalle = 1 if name.startswith("dall-e") else 0
+            return (1 + is_dalle, is_dated, name)
+
+        return sorted(unique, key=_openai_key)
+
+    if provider == "google":
+        preferred_google = [
+            "imagen-3.0-generate-002",
+            "imagen-3.0-generate-001",
+            "gemini-2.5-flash-image",
+            "gemini-2.0-flash-preview-image-generation",
+        ]
+
+        def _google_key(name: str) -> tuple[int, int, str]:
+            if name in preferred_google:
+                return (0, preferred_google.index(name), name)
+            is_gemini = 0 if name.startswith("imagen-") else 1
+            return (1, is_gemini, name)
+
+        return sorted(unique, key=_google_key)
+
+    return unique
+
+
+def _discover_available_image_models(provider: str, *, force_refresh: bool = False) -> list[str]:
+    if provider not in SUPPORTED_IMAGE_PROVIDERS:
+        return []
+    now = time.monotonic()
+    if not force_refresh:
+        with _IMAGE_MODEL_CACHE_LOCK:
+            cached = _IMAGE_MODEL_CACHE.get(provider)
+            if cached is not None and (now - cached[0]) < _IMAGE_MODEL_CACHE_TTL_SECONDS:
+                return list(cached[1])
+    try:
+        all_models = list_models()
+    except Exception:
+        return []
+    ranked = _rank_image_models(provider, all_models)
+    with _IMAGE_MODEL_CACHE_LOCK:
+        _IMAGE_MODEL_CACHE[provider] = (now, ranked)
+    return list(ranked)
+
+
+def _resolve_image_ai_credentials(*, discover_online: bool = True) -> tuple[str, str, str]:
     """
     Resolve (provider, model, api_key) for real image generation.
-    Checks optional SOCIAL_IMAGE_PROVIDER / SOCIAL_IMAGE_MODEL / SOCIAL_IMAGE_API_KEY overrides;
-    otherwise inherits provider and api_key from ai_provider.get_ai_settings().
+    Priority:
+      1. Explicit SOCIAL_IMAGE_MODEL / SOCIAL_AI_IMAGE_MODEL env override
+      2. Explicit `image_model` saved in Admin AI Settings
+      3. `model` in Admin AI Settings IF it is itself an image-capable model
+      4. Auto-discovered best available image model on the account (e.g. `gpt-image-2`)
+      5. Static provider default (`gpt-image-2` / `imagen-3.0-generate-002`)
     """
     base_ai = get_ai_settings()
     base_provider = str(base_ai.get("provider") or "openai").strip().lower()
@@ -102,24 +206,33 @@ def _resolve_image_ai_credentials() -> tuple[str, str, str]:
     else:
         api_key = ""
 
+    configured_image_model = str(base_ai.get("image_model") or "").strip()
+    configured_text_model = str(base_ai.get("model") or "").strip()
     raw_model = (
         os.getenv("SOCIAL_IMAGE_MODEL", "").strip()
         or os.getenv("SOCIAL_AI_IMAGE_MODEL", "").strip()
+        or configured_image_model
     )
     if raw_model:
         model = raw_model
-    elif provider == "google":
-        model = "imagen-3.0-generate-002"
-    elif provider == "openai":
-        model = "gpt-image-1"
+    elif _is_image_capable_model_name(provider, configured_text_model):
+        model = configured_text_model
     else:
-        model = ""
+        discovered = _discover_available_image_models(provider) if (discover_online and api_key) else []
+        if discovered:
+            model = discovered[0]
+        elif provider == "google":
+            model = "imagen-3.0-generate-002"
+        elif provider == "openai":
+            model = "gpt-image-2"
+        else:
+            model = ""
 
     return provider, model, api_key
 
 
 def get_social_image_ai_status() -> dict[str, Any]:
-    provider, model, api_key = _resolve_image_ai_credentials()
+    provider, model, api_key = _resolve_image_ai_credentials(discover_online=False)
     provider_supported = provider in SUPPORTED_IMAGE_PROVIDERS
     model_supported = False
     if provider == "google":
@@ -387,7 +500,7 @@ def _build_copy_generation_prompt(
         )
     if "zalo_oa" in platforms:
         spec_lines.append(
-            '- "zalo_oa": {"title": "tiêu đề bài viết OA tối đa 150 ký tự", "description": "mô tả tóm tắt tối đa 300 ký tự", "caption": "nội dung chi tiết bài viết OA", "hashtags": []}'
+            '- "zalo_oa": {"title": "tiêu đề bài viết OA tối đa 150 ký tự", "caption": "nội dung chi tiết bài viết OA", "hashtags": []}'
         )
     if "facebook_page" in platforms:
         spec_lines.append(
@@ -496,8 +609,57 @@ def create_social_ai_router(
     enforce_ai_rate_limit_fn: Callable[[int], None],
     audit_log_fn: Callable[..., None],
     max_media_items_per_post: int = 10,
+    ai_executor_getter: Callable[[], ThreadPoolExecutor] | None = None,
+    ai_semaphore_getter: Callable[[], threading.BoundedSemaphore] | None = None,
+    ai_acquire_timeout_getter: Callable[[], float] | None = None,
 ) -> APIRouter:
     router = APIRouter(tags=["social-ai"])
+    _get_executor = ai_executor_getter or (lambda: SOCIAL_AI_EXECUTOR)
+    _get_semaphore = ai_semaphore_getter or (lambda: SOCIAL_AI_SEMAPHORE)
+    _get_acquire_timeout = ai_acquire_timeout_getter or (lambda: SOCIAL_AI_ACQUIRE_TIMEOUT_SECONDS)
+
+    async def _run_isolated_social_ai(
+        sync_fn: Callable[..., dict[str, Any]],
+        *args: Any,
+    ) -> dict[str, Any]:
+        """
+        Execute blocking AI / R2 operations on the dedicated `social-ai` ThreadPoolExecutor
+        guarded by a bounded semaphore without ever occupying or starving FastAPI's main threadpool.
+        """
+        sem = _get_semaphore()
+        executor = _get_executor()
+        timeout = max(0.0, float(_get_acquire_timeout()))
+
+        acquired = sem.acquire(blocking=False)
+        if not acquired and timeout > 0.0:
+            deadline = time.monotonic() + timeout
+            while not acquired:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    break
+                await asyncio.sleep(min(0.025, remaining))
+                acquired = sem.acquire(blocking=False)
+
+        if not acquired:
+            raise SocialAPIError(
+                status_code=429,
+                code="ai_concurrency_limit",
+                message="Hệ thống AI đang xử lý tối đa yêu cầu đồng thời, vui lòng thử lại sau giây lát.",
+                retryable=True,
+            )
+
+        def _worker() -> dict[str, Any]:
+            try:
+                return sync_fn(*args)
+            finally:
+                sem.release()
+
+        try:
+            fut = executor.submit(_worker)
+        except BaseException:
+            sem.release()
+            raise
+        return await asyncio.wrap_future(fut)
 
     def _run_rate_limit(admin_id: int) -> None:
         try:
@@ -532,24 +694,13 @@ def create_social_ai_router(
             targets = cur.fetchall()
         return post_row, targets
 
-    @router.post("/api/admin/social/posts/{post_id}/generate-copy")
-    def generate_social_post_copy(
+    def _generate_social_post_copy_sync(
         post_id: int,
-        payload: GenerateCopyRequest | None = None,
-        current_user: dict[str, Any] = Depends(get_current_user),
+        req: GenerateCopyRequest,
+        lang: str,
+        admin_id: int,
+        admin_label: str,
     ) -> dict[str, Any]:
-        req = payload if payload is not None else GenerateCopyRequest()
-        admin_id = int(current_user["id"])
-        admin_label = str(current_user.get("username") or f"admin:{admin_id}")
-
-        lang = req.language.strip().lower()
-        if lang not in SUPPORTED_COPY_LANGUAGES:
-            raise SocialAPIError(
-                status_code=422,
-                code="invalid_language",
-                message="Ngôn ngữ gợi ý chỉ hỗ trợ vi, en hoặc zh.",
-            )
-
         with connection_factory() as conn:
             post_row, target_rows = _load_active_post_with_targets(conn, post_id)
 
@@ -632,7 +783,6 @@ def create_social_ai_router(
                 entry = {}
 
             raw_title = _clean_multiline_text(entry.get("title"), max_len=400).replace("\n", " ").strip()
-            raw_desc = _clean_multiline_text(entry.get("description"), max_len=600).replace("\n", " ").strip()
             caption = _clean_multiline_text(entry.get("caption") or entry.get("body_text") or source_body or topic, max_len=10000)
             hashtags = _clean_hashtags(entry.get("hashtags"))
             warnings_list: list[str] = []
@@ -649,11 +799,10 @@ def create_social_ai_router(
                     caption = caption[:5000].rstrip()
             elif plat == "zalo_oa":
                 out_title = raw_title or _clean_multiline_text(post_row.get("title") or topic, max_len=200)
-                out_desc = raw_desc or caption[:280]
+                # F4 invariant: never auto-generate or auto-fill summary via AI or caption fallback.
+                out_desc = None
                 if len(out_title) > 150:
                     warnings_list.append("Tiêu đề Zalo OA vượt 150 ký tự; cần rút gọn trước khi đăng.")
-                if len(out_desc) > 300:
-                    warnings_list.append("Mô tả tóm tắt Zalo OA vượt 300 ký tự; cần rút gọn trước khi đăng.")
                 warnings_list.append("Bài viết Zalo OA cần đính kèm ảnh bìa HTTPS khi xuất bản.")
             elif plat == "facebook_page":
                 if len(caption) > 63206:
@@ -708,46 +857,54 @@ def create_social_ai_router(
             "suggestions": suggestions,
         }
 
-    @router.post("/api/admin/social/posts/{post_id}/generate-image")
-    def generate_social_post_image(
+    @router.post("/api/admin/social/posts/{post_id}/generate-copy")
+    async def generate_social_post_copy(
         post_id: int,
-        payload: GenerateImageRequest,
+        payload: GenerateCopyRequest | None = None,
         current_user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        req = payload if payload is not None else GenerateCopyRequest()
         admin_id = int(current_user["id"])
         admin_label = str(current_user.get("username") or f"admin:{admin_id}")
 
-        aspect = payload.aspect_ratio.strip()
-        if aspect not in SUPPORTED_ASPECT_RATIOS:
+        lang = req.language.strip().lower()
+        if lang not in SUPPORTED_COPY_LANGUAGES:
             raise SocialAPIError(
                 status_code=422,
-                code="invalid_aspect_ratio",
-                message="Tỷ lệ khung hình (aspect_ratio) chỉ hỗ trợ 1:1, 16:9, 9:16, 4:3 hoặc 3:4.",
+                code="invalid_language",
+                message="Ngôn ngữ gợi ý chỉ hỗ trợ vi, en hoặc zh.",
             )
 
-        clean_prompt = _clean_multiline_text(payload.prompt, max_len=2000)
-        if len(clean_prompt) < 3:
-            raise SocialAPIError(
-                status_code=422,
-                code="invalid_image_prompt",
-                message="Mô tả tạo ảnh (prompt) phải dài ít nhất 3 ký tự hợp lệ.",
-            )
-
-        alt_clean = (
-            _clean_multiline_text(payload.alt_text, max_len=300).replace("\n", " ").strip()
-            if payload.alt_text
-            else None
+        return await _run_isolated_social_ai(
+            _generate_social_post_copy_sync,
+            post_id,
+            req,
+            lang,
+            admin_id,
+            admin_label,
         )
 
+    def _generate_social_post_image_sync(
+        post_id: int,
+        payload: GenerateImageRequest,
+        aspect: str,
+        clean_prompt: str,
+        alt_clean: str | None,
+        admin_id: int,
+        admin_label: str,
+    ) -> dict[str, Any]:
         with connection_factory() as conn:
             post_row, target_rows = _load_active_post_with_targets(conn, post_id)
 
         if payload.attach_to_post:
-            locked_post_states = {"scheduled", "publishing", "published", "partial", "cancelled"}
-            locked_target_states = {"publishing", "published", "delete_queued", "manually_shared"}
-            if str(post_row.get("state")) in locked_post_states or any(
-                str(tr.get("state")) in locked_target_states for tr in target_rows
-            ):
+            locked_post_states = {"scheduled", "publishing", "cancelled"}
+            locked_remote_states = {"publishing", "published", "queued_in_inbox", "delete_queued"}
+            has_remote_locked = any(
+                str(tr.get("platform") or "") != "zalo_personal"
+                and str(tr.get("state") or "") in locked_remote_states
+                for tr in target_rows
+            )
+            if str(post_row.get("state")) in locked_post_states or has_remote_locked:
                 raise SocialAPIError(
                     status_code=409,
                     code="post_not_editable",
@@ -783,13 +940,43 @@ def create_social_ai_router(
 
         _run_rate_limit(admin_id)
 
-        raw_bytes = _generate_real_image_bytes(
-            provider=provider,
-            model=model,
-            api_key=api_key,
-            prompt=clean_prompt,
-            aspect_ratio=aspect,
-        )
+        try:
+            raw_bytes = _generate_real_image_bytes(
+                provider=provider,
+                model=model,
+                api_key=api_key,
+                prompt=clean_prompt,
+                aspect_ratio=aspect,
+            )
+        except SocialAPIError as first_exc:
+            msg_low = (first_exc.message or "").lower()
+            is_missing_model = any(
+                phrase in msg_low
+                for phrase in ("does not exist", "not found", "model_not_found", "do not have access", "invalid model")
+            )
+            if not is_missing_model:
+                raise
+            fallback_candidates = [
+                m for m in _discover_available_image_models(provider, force_refresh=True) if m != model
+            ]
+            if not fallback_candidates:
+                raise
+            model = fallback_candidates[0]
+            raw_bytes = _generate_real_image_bytes(
+                provider=provider,
+                model=model,
+                api_key=api_key,
+                prompt=clean_prompt,
+                aspect_ratio=aspect,
+            )
+
+        if aspect == "16:9":
+            try:
+                reshaped_bytes, was_reshaped, _rw, _rh = ensure_16x9_image_bytes(raw_bytes)
+                if was_reshaped:
+                    raw_bytes = reshaped_bytes
+            except Exception:
+                pass
         ext, mime_type = _detect_generated_image_format(raw_bytes)
 
         try:
@@ -828,6 +1015,10 @@ def create_social_ai_router(
         safe_filename = f"{secrets.token_hex(16)}{ext}"
         target_path = resolved_dir / safe_filename
         atomic_write_file_fn(target_path, raw_bytes)
+        try:
+            upload_media_to_r2("social", safe_filename, raw_bytes, mime_type)
+        except (R2StorageConfigurationError, R2StorageUploadError):
+            pass
 
         sha256_hex = hashlib.sha256(raw_bytes).hexdigest()
         size_bytes = len(raw_bytes)
@@ -853,7 +1044,7 @@ def create_social_ai_router(
             if payload.attach_to_post:
                 fresh_post, fresh_targets = _load_active_post_with_targets(conn, post_id)
                 if str(fresh_post.get("state")) in {"draft", "ready"} and not any(
-                    str(tr.get("state")) in {"publishing", "published", "delete_queued", "manually_shared"}
+                    str(tr.get("state")) in {"publishing", "published", "queued_in_inbox", "delete_queued", "manually_shared"}
                     for tr in fresh_targets
                 ):
                     try:
@@ -922,5 +1113,47 @@ def create_social_ai_router(
                 "alt_text": alt_clean,
             },
         }
+
+    @router.post("/api/admin/social/posts/{post_id}/generate-image")
+    async def generate_social_post_image(
+        post_id: int,
+        payload: GenerateImageRequest,
+        current_user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        admin_id = int(current_user["id"])
+        admin_label = str(current_user.get("username") or f"admin:{admin_id}")
+
+        aspect = payload.aspect_ratio.strip()
+        if aspect not in SUPPORTED_ASPECT_RATIOS:
+            raise SocialAPIError(
+                status_code=422,
+                code="invalid_aspect_ratio",
+                message="Tỷ lệ khung hình (aspect_ratio) chỉ hỗ trợ 1:1, 16:9, 9:16, 4:3 hoặc 3:4.",
+            )
+
+        clean_prompt = _clean_multiline_text(payload.prompt, max_len=2000)
+        if len(clean_prompt) < 3:
+            raise SocialAPIError(
+                status_code=422,
+                code="invalid_image_prompt",
+                message="Mô tả tạo ảnh (prompt) phải dài ít nhất 3 ký tự hợp lệ.",
+            )
+
+        alt_clean = (
+            _clean_multiline_text(payload.alt_text, max_len=300).replace("\n", " ").strip()
+            if payload.alt_text
+            else None
+        )
+
+        return await _run_isolated_social_ai(
+            _generate_social_post_image_sync,
+            post_id,
+            payload,
+            aspect,
+            clean_prompt,
+            alt_clean,
+            admin_id,
+            admin_label,
+        )
 
     return router

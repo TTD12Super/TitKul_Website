@@ -4,10 +4,10 @@ import { useState } from "react";
 
 const links = [
   ["Trang chủ", "trang-chu"],
-  ["Giới thiệu", "gioi-thieu-titkul"],
   ["Sản phẩm", "san-pham"],
   ["Câu chuyện", "case-study"],
   ["Tin tức", "tin-tuc"],
+  ["HDSD", "huong-dan-su-dung"],
   ["Video", "video"],
 ] as const;
 

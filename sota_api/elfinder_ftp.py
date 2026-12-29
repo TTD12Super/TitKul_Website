@@ -27,11 +27,13 @@ from urllib.parse import quote
 
 from fastapi import HTTPException
 from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
 
 from smtp_service import HOSTNAME_LABEL_RE, _is_public_ip
 
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+MAX_TOTAL_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_FILES = 2000
 MAX_EXPANDED_BYTES = 100 * 1024 * 1024
 COMPOUND_TAR_SUFFIXES = (".tar.gz", ".tar.bz2", ".tar.xz")
@@ -1349,7 +1351,7 @@ def mount_ftp(args: dict[str, Any], owner_id: int, request: Any = None) -> dict[
     root = posixpath.normpath("/" + root.lstrip("/"))
     volume = "f" + uuid.uuid4().hex[:8] + "_"
     if not tls and os.getenv("SOTA_FTP_ALLOW_INSECURE", "false").strip().lower() not in {"1", "true", "yes", "on"}:
-        allowed = {item.strip().lower().rstrip(".") for item in os.getenv("SOTA_FTP_ALLOWED_HOSTS", "").split(",") if item.strip()}
+        allowed = {item.strip().lower().rstrip(".").strip("[]") for item in os.getenv("SOTA_FTP_ALLOWED_HOSTS", "").split(",") if item.strip()}
         if host not in allowed:
             raise HTTPException(status_code=403, detail="FTP thường không mã hóa mật khẩu; hãy bật FTPS hoặc cho phép host rõ ràng trong SOTA_FTP_ALLOWED_HOSTS")
     api_base_url = os.getenv("API_PUBLIC_BASE_URL", "").strip().rstrip("/")
@@ -1448,17 +1450,30 @@ async def handle_ftp_upload(command: str, args: dict[str, Any], form: Any, reque
     uploads = [(key, item) for key, item in (form.multi_items() if form is not None else []) if key in {"upload[]", "upload"} and hasattr(item, "read") and hasattr(item, "filename")]
     if not uploads:
         raise HTTPException(status_code=400, detail="Không có tệp tải lên")
-    added = []
-    with _connect(mount) as ftp:
-        for _, upload in uploads:
-            name = posixpath.basename(upload.filename or "")
-            content = await upload.read(MAX_UPLOAD_BYTES + 1)
-            if not content or len(content) > MAX_UPLOAD_BYTES:
-                raise HTTPException(status_code=413, detail="Tệp tải lên rỗng hoặc vượt giới hạn 25 MB")
+
+    staged_uploads: list[tuple[str, bytes]] = []
+    total_uploaded_bytes = 0
+    for _, upload in uploads:
+        name = posixpath.basename(upload.filename or "")
+        content = await upload.read(MAX_UPLOAD_BYTES + 1)
+        if not content or len(content) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Tệp tải lên rỗng hoặc vượt giới hạn 25 MB")
+        total_uploaded_bytes += len(content)
+        if total_uploaded_bytes > MAX_TOTAL_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Tổng dung lượng các tệp tải lên vượt giới hạn 50 MB")
+        staged_uploads.append((name, content))
+
+    def _sync_ftp_store() -> dict[str, Any]:
+        for name, content in staged_uploads:
             _validate_upload(name, content)
-            destination = _remote_unused(ftp, remote, name)
-            ftp.storbinary("STOR " + destination, io.BytesIO(content))
-            stored_name = posixpath.basename(destination)
-            child_relative = posixpath.join(relative, stored_name) if relative else stored_name
-            added.append(_entry(ftp, mount, destination, child_relative, stored_name))
-    return {"added": added}
+        added: list[dict[str, Any]] = []
+        with _connect(mount) as ftp:
+            for name, content in staged_uploads:
+                destination = _remote_unused(ftp, remote, name)
+                ftp.storbinary("STOR " + destination, io.BytesIO(content))
+                stored_name = posixpath.basename(destination)
+                child_relative = posixpath.join(relative, stored_name) if relative else stored_name
+                added.append(_entry(ftp, mount, destination, child_relative, stored_name))
+        return {"added": added}
+
+    return await run_in_threadpool(_sync_ftp_store)

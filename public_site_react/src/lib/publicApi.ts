@@ -55,6 +55,7 @@ export type PublicArticleGalleryItem = {
   link_video?: string;
   taptin?: string;
   val?: string;
+  file_available?: boolean;
 };
 
 export type PublicArticleDetail = {
@@ -127,6 +128,19 @@ export type PublicTrainingRequest = {
 };
 
 export type PublicSubmissionResult = { success: boolean; message: string };
+export type PublicVisitResult = {
+  success: boolean;
+  tracked: boolean;
+  counted_visit?: boolean;
+  session_id?: string;
+};
+
+function clientApiBase(): string {
+  if (typeof window === "undefined") {
+    return process.env.PUBLIC_SITE_API_URL ?? "http://127.0.0.1:8102";
+  }
+  return process.env.NEXT_PUBLIC_SITE_API_URL ?? "";
+}
 
 export async function getHome(view: PublicHome["view"], lang: PublicLanguage = "vi"): Promise<PublicHome> {
   const apiBase = process.env.PUBLIC_SITE_API_URL ?? "http://127.0.0.1:8102";
@@ -195,7 +209,7 @@ export async function getPublicSiteConfig(): Promise<PublicSiteConfig> {
 }
 
 export async function submitPublicContact(payload: PublicContactRequest): Promise<void> {
-  const apiBase = process.env.PUBLIC_SITE_API_URL ?? "http://127.0.0.1:8102";
+  const apiBase = clientApiBase();
   const response = await fetch(`${apiBase}/api/public/contact`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -208,7 +222,7 @@ export async function submitPublicContact(payload: PublicContactRequest): Promis
 }
 
 async function postPublicSubmission(path: string, payload: PublicRegistrationRequest | PublicTrainingRequest): Promise<PublicSubmissionResult> {
-  const apiBase = process.env.PUBLIC_SITE_API_URL ?? "http://127.0.0.1:8102";
+  const apiBase = clientApiBase();
   const response = await fetch(`${apiBase}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -219,6 +233,23 @@ async function postPublicSubmission(path: string, payload: PublicRegistrationReq
     throw new Error(result.message ?? result.detail ?? "Không thể gửi phiếu lúc này. Vui lòng thử lại sau.");
   }
   return { success: true, message: result.message ?? "Đã gửi thông tin." };
+}
+
+export async function trackPublicVisit(payload: { session_id?: string; path?: string } = {}): Promise<PublicVisitResult | null> {
+  const apiBase = clientApiBase();
+  try {
+    const response = await fetch(`${apiBase}/api/public/visit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      keepalive: true,
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) return null;
+    return (await response.json()) as PublicVisitResult;
+  } catch {
+    return null;
+  }
 }
 
 export function submitPublicRegistration(payload: PublicRegistrationRequest): Promise<PublicSubmissionResult> {

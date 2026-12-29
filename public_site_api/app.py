@@ -1,26 +1,31 @@
 from __future__ import annotations
 
+import hashlib
+import ipaddress
 import os
+import queue
 import re
 import json
 import html
+import secrets
 import smtplib
 import ssl
 import threading
 import time
 from email.message import EmailMessage
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import quote
 
+import anyio.to_thread
 import pymysql
 from dotenv import load_dotenv
 import httpx
 from fastapi import FastAPI, HTTPException, Path as ApiPath, Query, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -35,7 +40,48 @@ ALLOWED_PREFIX = re.compile(r"^[A-Za-z0-9_]*$")
 if not ALLOWED_PREFIX.fullmatch(PREFIX):
     raise RuntimeError("PUBLIC_DB_PREFIX contains unsupported characters")
 
-app = FastAPI(title="TITKUL Public Site API", version="0.1.0")
+def _parse_positive_int_env(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return default
+
+
+def _parse_non_negative_int_env(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return default
+
+
+def _parse_positive_float_env(name: str, default: float) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+        return val if val > 0 else default
+    except ValueError:
+        return default
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    tokens = _parse_positive_int_env("PUBLIC_THREADPOOL_TOKENS", 64)
+    anyio.to_thread.current_default_thread_limiter().total_tokens = tokens
+    try:
+        yield
+    finally:
+        reset_db_pool()
+
+
+app = FastAPI(title="TITKUL Public Site API", version="0.1.0", lifespan=lifespan)
 allowed_origins = [item.strip() for item in os.getenv("PUBLIC_ALLOWED_ORIGINS", "http://127.0.0.1:3001").split(",") if item.strip()]
 app.add_middleware(
     CORSMiddleware,
@@ -48,6 +94,20 @@ _contact_attempts: dict[str, list[float]] = {}
 _contact_attempts_lock = threading.Lock()
 _registration_attempts: dict[str, list[float]] = {}
 _registration_attempts_lock = threading.Lock()
+_visit_attempts: dict[str, list[float]] = {}
+_visit_attempts_lock = threading.Lock()
+
+VISIT_COUNTER_LOCK_SECONDS = 15 * 60
+VISIT_COUNTER_MAX_RECORDS = 100_000
+ONLINE_WINDOW_SECONDS = 600
+VISIT_SESSION_COOKIE = "titkul_sid"
+VISIT_SESSION_RE = re.compile(r"^[a-f0-9]{32}$")
+BOT_USER_AGENT_RE = re.compile(
+    r"(?:bot|spider|crawler|slurp|headlesschrome|lighthouse|pagespeed|uptimerobot|"
+    r"pingdom|facebookexternalhit|facebot|whatsapp|telegrambot|discordbot|"
+    r"bytespider|claudebot|gptbot|curl/|wget/|python-httpx)",
+    re.IGNORECASE,
+)
 
 # Public-page templates reference these buckets for article images, product
 # screenshots, feature photos, and SEO/banner images. The legacy `static`
@@ -60,6 +120,7 @@ PUBLIC_PRODUCT_MEDIA_FALLBACK = "/assets/images/titkul/practical/school-solution
 PUBLIC_VIDEO_IMAGE_FALLBACK = "/assets/images/titkul/practical/school-training.png"
 PUBLIC_STATIC_IMAGE_FALLBACK = "/assets/images/titkul/practical/titkul-solutions-booth.png"
 PUBLIC_IMAGE_EXTENSIONS = {".avif", ".gif", ".jpeg", ".jpg", ".png", ".webp"}
+PUBLIC_DOCUMENT_EXTENSIONS = {".pdf"}
 PRIVATE_OR_TEMP_SEGMENTS = {".tmb", ".trash", "backup", "backups", "temp", "tmp"}
 PRIVATE_OR_TEMP_SUFFIXES = {".bak", ".backup", ".old", ".orig", ".swp", "~"}
 
@@ -114,30 +175,65 @@ def normalize_image_rows(items: list[dict[str, Any]], bucket: str, fallback: str
     return items
 
 
+def public_media_path_allowed(path: str, *, allow_documents: bool = False) -> bool:
+    normalized = path.replace("\\", "/")
+    parts = normalized.split("/")
+    filename = parts[-1] if parts else ""
+    lower_parts = [part.lower() for part in parts]
+    lower_filename = filename.lower()
+    allowed_extensions = PUBLIC_IMAGE_EXTENSIONS | (PUBLIC_DOCUMENT_EXTENSIONS if allow_documents else set())
+    return bool(
+        normalized
+        and not normalized.startswith("/")
+        and not any(part in {".", ".."} or part.startswith(".") for part in parts)
+        and not any(part in PRIVATE_OR_TEMP_SEGMENTS for part in lower_parts)
+        and Path(filename).suffix.lower() in allowed_extensions
+        and not lower_filename.endswith(tuple(PRIVATE_OR_TEMP_SUFFIXES))
+    )
+
+
+def resolve_public_guide_file(filename: str) -> Path | None:
+    if (
+        "/" in filename
+        or "\\" in filename
+        or filename != Path(filename).name
+        or not public_media_path_allowed(filename, allow_documents=True)
+    ):
+        return None
+    if Path(filename).suffix.lower() not in PUBLIC_DOCUMENT_EXTENSIONS:
+        return None
+    for bucket_name in ("file", "news"):
+        media_root = (ROOT / "upload" / bucket_name).resolve()
+        file_path = (media_root / filename).resolve()
+        try:
+            file_path.relative_to(media_root)
+        except ValueError:
+            continue
+        if file_path.is_file():
+            return file_path
+    return None
+
+
+def public_guide_file_exists(filename: str) -> bool:
+    return resolve_public_guide_file(filename) is not None
+
+
 class PublicImageFiles(StaticFiles):
     async def get_response(self, path: str, scope: dict[str, Any]) -> Response:
-        normalized = path.replace("\\", "/")
-        parts = normalized.split("/")
-        filename = parts[-1] if parts else ""
-        lower_parts = [part.lower() for part in parts]
-        lower_filename = filename.lower()
-        if (
-            not normalized
-            or normalized.startswith("/")
-            or any(part in {".", ".."} or part.startswith(".") for part in parts)
-            or any(part in PRIVATE_OR_TEMP_SEGMENTS for part in lower_parts)
-            or Path(filename).suffix.lower() not in PUBLIC_IMAGE_EXTENSIONS
-            or lower_filename.endswith(tuple(PRIVATE_OR_TEMP_SUFFIXES))
-        ):
+        if not public_media_path_allowed(path):
             return Response(status_code=404)
-        return await super().get_response(normalized, scope)
+        return await super().get_response(path.replace("\\", "/"), scope)
 
 if (ROOT / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=ROOT / "assets"), name="site-assets")
 for bucket in PUBLIC_MEDIA_BUCKETS:
     directory = ROOT / "upload" / bucket
     if directory.is_dir():
-        app.mount(f"/upload/{bucket}", PublicImageFiles(directory=directory), name=f"site-{bucket}-images")
+        app.mount(
+            f"/upload/{bucket}",
+            PublicImageFiles(directory=directory),
+            name=f"site-{bucket}-media",
+        )
 
 
 def database_configured() -> bool:
@@ -163,11 +259,13 @@ def json_value(value: Any) -> Any:
     return value
 
 
-@contextmanager
-def connection() -> Iterator[pymysql.connections.Connection]:
+PUBLIC_DB_IDLE_PING_SECONDS = 10.0
+
+
+def db_connect() -> pymysql.connections.Connection:
     if not database_configured():
         raise HTTPException(status_code=503, detail="Public website database is not configured")
-    conn = pymysql.connect(
+    return pymysql.connect(
         host=os.environ["PUBLIC_DB_HOST"],
         port=int(os.getenv("PUBLIC_DB_PORT", "3306")),
         database=os.environ["PUBLIC_DB_NAME"],
@@ -180,10 +278,204 @@ def connection() -> Iterator[pymysql.connections.Connection]:
         write_timeout=10,
         autocommit=False,
     )
+
+
+_ORIGINAL_DB_CONNECT = db_connect
+_ORIGINAL_PYMYSQL_CONNECT = pymysql.connect
+
+
+def _is_db_conn_open(conn: Any) -> bool:
+    if bool(getattr(conn, "_closed", False)):
+        return False
+    try:
+        return bool(getattr(conn, "open", True))
+    except AttributeError:
+        return True
+
+
+def _is_poolable_db_conn(conn: Any) -> bool:
+    return isinstance(conn, pymysql.connections.Connection) or bool(getattr(conn, "_poolable", False))
+
+
+def _safe_close_db_conn(conn: Any) -> None:
+    try:
+        conn.close()
+    except Exception:
+        pass
+
+
+class _BoundedMySQLPool:
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._idle: queue.LifoQueue[tuple[Any, float, int]] = queue.LifoQueue()
+        self._total = 0
+        self._generation = 0
+        self._signature: tuple[Any, ...] | None = None
+
+    def _config(self) -> tuple[int, int, float]:
+        pool_size = _parse_positive_int_env("PUBLIC_DB_POOL_SIZE", 16)
+        max_overflow = _parse_non_negative_int_env("PUBLIC_DB_MAX_OVERFLOW", 8)
+        pool_timeout = _parse_positive_float_env("PUBLIC_DB_POOL_TIMEOUT", 8.0)
+        return pool_size, max_overflow, pool_timeout
+
+    def _current_signature(self, pool_size: int, max_overflow: int) -> tuple[Any, ...]:
+        return (
+            os.getenv("PUBLIC_DB_HOST", ""),
+            os.getenv("PUBLIC_DB_PORT", "3306"),
+            os.getenv("PUBLIC_DB_NAME", ""),
+            os.getenv("PUBLIC_DB_USER", ""),
+            pool_size,
+            max_overflow,
+            id(db_connect),
+            id(pymysql.connect),
+        )
+
+    def _drain_idle_locked(self) -> list[Any]:
+        drained: list[Any] = []
+        while True:
+            try:
+                conn, _, _ = self._idle.get_nowait()
+            except queue.Empty:
+                break
+            drained.append(conn)
+        if drained:
+            self._total = max(0, self._total - len(drained))
+        self._generation += 1
+        self._cond.notify_all()
+        return drained
+
+    def reset(self) -> None:
+        with self._cond:
+            drained = self._drain_idle_locked()
+            self._signature = None
+        for conn in drained:
+            _safe_close_db_conn(conn)
+
+    def stats(self) -> dict[str, int]:
+        pool_size, max_overflow, _ = self._config()
+        with self._cond:
+            idle = self._idle.qsize()
+            total = self._total
+        return {
+            "pool_size": pool_size,
+            "max_overflow": max_overflow,
+            "max_total": pool_size + max_overflow,
+            "total": total,
+            "idle": idle,
+            "active": max(0, total - idle),
+        }
+
+    def acquire(self) -> tuple[Any, int]:
+        if db_connect is _ORIGINAL_DB_CONNECT and pymysql.connect is _ORIGINAL_PYMYSQL_CONNECT and not database_configured():
+            raise HTTPException(status_code=503, detail="Public website database is not configured")
+
+        pool_size, max_overflow, pool_timeout = self._config()
+        max_total = pool_size + max_overflow
+        deadline = time.monotonic() + pool_timeout
+
+        while True:
+            stale_to_close: list[Any] = []
+            candidate: tuple[Any, float, int] | None = None
+            create_gen: int | None = None
+
+            with self._cond:
+                sig = self._current_signature(pool_size, max_overflow)
+                if self._signature is not None and self._signature != sig:
+                    stale_to_close = self._drain_idle_locked()
+                self._signature = sig
+
+                try:
+                    candidate = self._idle.get_nowait()
+                except queue.Empty:
+                    if self._total < max_total:
+                        self._total += 1
+                        create_gen = self._generation
+                    else:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            for old_conn in stale_to_close:
+                                _safe_close_db_conn(old_conn)
+                            raise HTTPException(status_code=503, detail="Public website database is busy")
+                        self._cond.wait(timeout=remaining)
+
+            for old_conn in stale_to_close:
+                _safe_close_db_conn(old_conn)
+
+            if candidate is not None:
+                conn, returned_at, gen = candidate
+                if not _is_db_conn_open(conn):
+                    _safe_close_db_conn(conn)
+                    with self._cond:
+                        self._total = max(0, self._total - 1)
+                        self._cond.notify()
+                    continue
+                if (time.monotonic() - returned_at) > PUBLIC_DB_IDLE_PING_SECONDS:
+                    try:
+                        conn.ping(reconnect=False)
+                    except BaseException:
+                        _safe_close_db_conn(conn)
+                        with self._cond:
+                            self._total = max(0, self._total - 1)
+                            self._cond.notify()
+                        continue
+                return conn, gen
+
+            if create_gen is not None:
+                try:
+                    conn = db_connect()
+                except BaseException:
+                    with self._cond:
+                        self._total = max(0, self._total - 1)
+                        self._cond.notify()
+                    raise
+                return conn, create_gen
+
+    def release(self, conn: Any, gen: int, *, discard: bool = False) -> None:
+        should_discard = discard or not _is_poolable_db_conn(conn) or not _is_db_conn_open(conn)
+        if not should_discard:
+            try:
+                conn.rollback()
+            except BaseException:
+                should_discard = True
+
+        pool_size, _, _ = self._config()
+        close_conn = False
+        with self._cond:
+            if not should_discard and gen == self._generation and self._idle.qsize() < pool_size:
+                self._idle.put_nowait((conn, time.monotonic(), gen))
+                self._cond.notify()
+            else:
+                self._total = max(0, self._total - 1)
+                self._cond.notify()
+                close_conn = True
+
+        if close_conn:
+            _safe_close_db_conn(conn)
+
+
+_PUBLIC_DB_POOL = _BoundedMySQLPool()
+
+
+def reset_db_pool() -> None:
+    _PUBLIC_DB_POOL.reset()
+
+
+@contextmanager
+def connection() -> Iterator[pymysql.connections.Connection]:
+    conn, gen = _PUBLIC_DB_POOL.acquire()
+    discard = False
     try:
         yield conn
+    except (pymysql.MySQLError, OSError, EOFError):
+        discard = True
+        raise
+    except HTTPException:
+        raise
+    except BaseException:
+        discard = True
+        raise
     finally:
-        conn.close()
+        _PUBLIC_DB_POOL.release(conn, gen, discard=discard)
 
 
 def rows(sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
@@ -305,6 +597,194 @@ class TrainingRequest(BaseModel):
         return value
 
 
+class VisitTrackRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="ignore")
+
+    session_id: str = Field(default="", max_length=64)
+    path: str = Field(default="", max_length=500)
+
+
+def _trusted_proxy_hosts() -> set[str]:
+    configured = {
+        item.strip()
+        for item in os.getenv("PUBLIC_TRUSTED_PROXIES", "").split(",")
+        if item.strip()
+    }
+    return {"127.0.0.1", "::1", "localhost", *configured}
+
+
+def _normalize_valid_ip(raw_value: str) -> str | None:
+    candidate = raw_value.strip()
+    if not candidate:
+        return None
+    if candidate.startswith("[") and "]" in candidate:
+        candidate = candidate[1:candidate.index("]")]
+    elif candidate.count(":") == 1 and "." in candidate:
+        candidate = candidate.split(":", 1)[0]
+    try:
+        parsed = ipaddress.ip_address(candidate)
+    except ValueError:
+        return None
+    if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
+        return str(parsed.ipv4_mapped)
+    return str(parsed)
+
+
+def resolve_client_ip(request: Request) -> str:
+    peer_raw = request.client.host if request.client and request.client.host else ""
+    peer_ip = _normalize_valid_ip(peer_raw) or (peer_raw if peer_raw in {"localhost"} else "0.0.0.0")
+    if peer_ip in _trusted_proxy_hosts() or peer_raw in _trusted_proxy_hosts():
+        for header_name in ("cf-connecting-ip", "x-forwarded-for", "x-real-ip"):
+            raw_header = request.headers.get(header_name, "")
+            if not raw_header:
+                continue
+            for part in raw_header.split(","):
+                normalized = _normalize_valid_ip(part)
+                if normalized:
+                    return normalized
+    return peer_ip if peer_ip != "localhost" else "127.0.0.1"
+
+
+def format_counter_ip(ip_address: str) -> str:
+    cleaned = (ip_address or "0.0.0.0").strip() or "0.0.0.0"
+    if len(cleaned) <= 16:
+        return cleaned
+    digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:13]
+    return f"v6:{digest}"
+
+
+def is_non_human_visit(request: Request) -> bool:
+    for header_name in ("purpose", "sec-purpose", "x-purpose"):
+        purpose_val = request.headers.get(header_name, "").lower()
+        if "prefetch" in purpose_val or "preview" in purpose_val:
+            return True
+    if request.headers.get("next-router-prefetch") or request.headers.get("x-middleware-prefetch"):
+        return True
+    user_agent = request.headers.get("user-agent", "")
+    if user_agent and BOT_USER_AGENT_RE.search(user_agent):
+        return True
+    return False
+
+
+def allow_visit_heartbeat(client_ip: str, now_monotonic: float | None = None) -> bool:
+    now = now_monotonic if now_monotonic is not None else time.monotonic()
+    cutoff = now - 60.0
+    with _visit_attempts_lock:
+        if len(_visit_attempts) > 2048:
+            stale_keys = [
+                key for key, timestamps in _visit_attempts.items()
+                if not timestamps or timestamps[-1] <= cutoff
+            ]
+            for key in stale_keys:
+                _visit_attempts.pop(key, None)
+        recent = [ts for ts in _visit_attempts.get(client_ip, []) if ts > cutoff]
+        if len(recent) >= 30:
+            _visit_attempts[client_ip] = recent
+            return False
+        recent.append(now)
+        _visit_attempts[client_ip] = recent
+        return True
+
+
+def resolve_visit_session_id(cookie_value: str | None, payload_session_id: str | None = None) -> str:
+    for candidate in (cookie_value or "", payload_session_id or ""):
+        normalized = candidate.strip().lower()
+        if VISIT_SESSION_RE.fullmatch(normalized):
+            return normalized
+    return secrets.token_hex(16)
+
+
+def record_public_visit(client_ip: str, session_id: str, now_ts: int | None = None) -> dict[str, Any]:
+    now = int(now_ts if now_ts is not None else time.time())
+    counter_ip = format_counter_ip(client_ip)
+    online_ip = (client_ip or "0.0.0.0").strip()[:255] or "0.0.0.0"
+    counter_tbl = table("counter")
+    online_tbl = table("user_online")
+
+    try:
+        with connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    f"SELECT 1 AS hit FROM {counter_tbl} WHERE `ip` = %s AND `tm` > %s LIMIT 1",
+                    (counter_ip, now - VISIT_COUNTER_LOCK_SECONDS),
+                )
+                counted_visit = cursor.fetchone() is None
+                if counted_visit:
+                    cursor.execute(
+                        f"INSERT INTO {counter_tbl} (`tm`, `ip`) VALUES (%s, %s)",
+                        (now, counter_ip),
+                    )
+                    inserted_id = int(cursor.lastrowid or 0)
+                    cutoff_id = inserted_id + 1 - VISIT_COUNTER_MAX_RECORDS
+                    if cutoff_id > 0:
+                        cursor.execute(
+                            f"DELETE FROM {counter_tbl} WHERE `id` < %s",
+                            (cutoff_id,),
+                        )
+
+                cursor.execute(
+                    f"SELECT 1 AS hit FROM {online_tbl} WHERE `session` = %s LIMIT 1",
+                    (session_id,),
+                )
+                if cursor.fetchone() is None:
+                    cursor.execute(
+                        f"INSERT INTO {online_tbl} (`session`, `time`, `ip`) VALUES (%s, %s, %s)",
+                        (session_id, now, online_ip),
+                    )
+                else:
+                    cursor.execute(
+                        f"UPDATE {online_tbl} SET `time` = %s, `ip` = %s WHERE `session` = %s",
+                        (now, online_ip, session_id),
+                    )
+
+                cursor.execute(
+                    f"DELETE FROM {online_tbl} WHERE `time` < %s",
+                    (now - ONLINE_WINDOW_SECONDS,),
+                )
+            conn.commit()
+    except HTTPException:
+        raise
+    except pymysql.MySQLError as error:
+        raise HTTPException(status_code=503, detail="Visit statistics could not be stored") from error
+
+    return {
+        "success": True,
+        "tracked": True,
+        "counted_visit": counted_visit,
+        "session_id": session_id,
+    }
+
+
+@app.post("/api/public/visit")
+def track_public_visit(request: Request, payload: VisitTrackRequest | None = None) -> JSONResponse:
+    if is_non_human_visit(request):
+        return JSONResponse(content={"success": True, "tracked": False})
+
+    client_ip = resolve_client_ip(request)
+    if not allow_visit_heartbeat(client_ip):
+        return JSONResponse(content={"success": True, "tracked": False})
+
+    session_id = resolve_visit_session_id(
+        request.cookies.get(VISIT_SESSION_COOKIE),
+        payload.session_id if payload else None,
+    )
+    result = record_public_visit(client_ip=client_ip, session_id=session_id)
+    response = JSONResponse(content=result)
+    is_secure = (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower() == "https"
+    )
+    response.set_cookie(
+        key=VISIT_SESSION_COOKIE,
+        value=session_id,
+        httponly=True,
+        secure=is_secure,
+        samesite="lax",
+        path="/",
+    )
+    return response
+
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     return {"service": "titkul-public-site-api", "status": "ok", "database_configured": database_configured()}
@@ -416,6 +896,11 @@ def get_article(slug: str, type: str = Query(min_length=2, max_length=40), lang:
     gallery_title = localized_column("tenvi", "tenen", lang)
     gallery = rows(f"SELECT photo, {gallery_title} AS title, link_video, taptin, val FROM {table('gallery')} WHERE id_photo=%s AND com='news' AND type=%s AND kind='man' AND hienthi>0 ORDER BY stt, id DESC", (item["id"], type))
     videos = rows(f"SELECT photo, {gallery_title} AS title, link_video, taptin, val FROM {table('gallery')} WHERE id_photo=%s AND com='news' AND type=%s AND kind='man' AND val='video' AND hienthi>0 ORDER BY stt, id DESC", (item["id"], type))
+    if type == "huong-dan":
+        for attachment in gallery:
+            filename = str(attachment.get("taptin") or "").strip()
+            if filename:
+                attachment["file_available"] = public_guide_file_exists(filename)
     stats = []
     quote = None
     if type == "case-study":
@@ -429,6 +914,43 @@ def get_article(slug: str, type: str = Query(min_length=2, max_length=40), lang:
     normalize_image_rows(videos, "news", item["photo"])
     normalize_image_rows(related, "news", PUBLIC_NEWS_IMAGE_FALLBACK)
     return {"item": item, "gallery": gallery, "videos": videos, "stats": stats, "quote": quote, "related": related}
+
+
+@app.get("/api/public/guides/{slug}/files/{filename}")
+def get_public_guide_file(slug: str, filename: str) -> FileResponse:
+    if (
+        "/" in filename
+        or "\\" in filename
+        or filename != Path(filename).name
+        or not public_media_path_allowed(filename, allow_documents=True)
+        or Path(filename).suffix.lower() not in PUBLIC_DOCUMENT_EXTENSIONS
+    ):
+        raise HTTPException(status_code=404, detail="Guide file not found")
+
+    article = one(
+        f"SELECT id FROM {table('news')} WHERE tenkhongdauvi=%s AND type=%s AND hienthi>0 LIMIT 1",
+        (slug, "huong-dan"),
+    )
+    if article is None:
+        raise HTTPException(status_code=404, detail="Guide file not found")
+
+    attachment = one(
+        f"SELECT id FROM {table('gallery')} WHERE id_photo=%s AND com='news' AND type=%s AND kind='man' AND hienthi>0 AND taptin=%s LIMIT 1",
+        (article["id"], "huong-dan", filename),
+    )
+    if attachment is None:
+        raise HTTPException(status_code=404, detail="Guide file not found")
+
+    file_path = resolve_public_guide_file(filename)
+    if file_path is None:
+        raise HTTPException(status_code=404, detail="Guide file not found")
+
+    return FileResponse(
+        file_path,
+        media_type="application/pdf",
+        filename=filename,
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
 
 
 @app.get("/api/public/pages/{type}")
@@ -686,7 +1208,7 @@ def notify_public_newsletter(data: dict[str, Any], subject: str) -> None:
 def create_registration(payload: RegistrationRequest, request: Request) -> dict[str, Any]:
     if payload.website:
         return {"success": True, "message": "Gửi phiếu đăng ký thành công!"}
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = resolve_client_ip(request) if request.client else "unknown"
     enforce_registration_rate_limit(client_ip)
     data = build_registration_newsletter(payload)
     insert_public_newsletter(data)
@@ -698,7 +1220,7 @@ def create_registration(payload: RegistrationRequest, request: Request) -> dict[
 def create_training_registration(payload: TrainingRequest, request: Request) -> dict[str, Any]:
     if payload.website:
         return {"success": True, "message": "Gửi phiếu đăng ký tập huấn thành công!"}
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = resolve_client_ip(request) if request.client else "unknown"
     enforce_registration_rate_limit(client_ip)
     data = build_training_newsletter(payload)
     insert_public_newsletter(data)
@@ -708,7 +1230,7 @@ def create_training_registration(payload: TrainingRequest, request: Request) -> 
 
 @app.post("/api/public/contact", status_code=201)
 def create_contact(payload: ContactRequest, request: Request) -> dict[str, Any]:
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = resolve_client_ip(request) if request.client else "unknown"
     enforce_contact_rate_limit(client_ip)
     captcha_active = os.getenv("PUBLIC_RECAPTCHA_ACTIVE", "false").lower() == "true"
     if captcha_active:

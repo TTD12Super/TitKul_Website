@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="250" viewBox="0 0 1080 250" role="img" aria-labelledby="title desc">
+  <title id="title">Bảng màu TITKUL</title>
+  <desc id="desc">Các màu giao diện chính: xanh navy, xanh thương hiệu, đỏ nhấn và trắng.</desc>
+  <rect width="1080" height="250" rx="20" fill="#f4f7fb"/>
+  <g font-family="Arial, sans-serif">
+    <g transform="translate(24 24)">
+      <rect width="244" height="150" rx="14" fill="#071b43"/>
+      <text x="18" y="185" fill="#101a2e" font-size="17" font-weight="700">Navy nền / chữ mạnh</text>
+      <text x="18" y="211" fill="#627087" font-size="15">#071B43</text>
+    </g>
+    <g transform="translate(292 24)">
+      <rect width="244" height="150" rx="14" fill="#1267cc"/>
+      <text x="18" y="185" fill="#101a2e" font-size="17" font-weight="700">Xanh thương hiệu / CTA</text>
+      <text x="18" y="211" fill="#627087" font-size="15">#1267CC</text>
+    </g>
+    <g transform="translate(560 24)">
+      <rect width="244" height="150" rx="14" fill="#ed3447"/>
+      <text x="18" y="185" fill="#101a2e" font-size="17" font-weight="700">Đỏ nhấn</text>
+      <text x="18" y="211" fill="#627087" font-size="15">#ED3447</text>
+    </g>
+    <g transform="translate(828 24)">
+      <rect width="228" height="150" rx="14" fill="#ffffff" stroke="#dbe3ee" stroke-width="2"/>
+      <text x="18" y="185" fill="#101a2e" font-size="17" font-weight="700">Trắng / nền</text>
+      <text x="18" y="211" fill="#627087" font-size="15">#FFFFFF</text>
+    </g>
+  </g>
+</svg>

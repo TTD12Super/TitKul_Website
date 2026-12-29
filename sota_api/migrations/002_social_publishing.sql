@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS `table_social_post_targets` (
     `platform` VARCHAR(32) NOT NULL COMMENT 'zalo_personal | zalo_oa | facebook_page | tiktok',
     `social_account_id` BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 ONLY for zalo_personal; real table_social_accounts.id for OAuth platforms',
     `platform_payload_json` MEDIUMTEXT NULL,
-    `state` VARCHAR(40) NOT NULL DEFAULT 'draft' COMMENT 'draft | queued | publishing | published | failed | delete_queued | deleted | manual_share_required | manually_shared | unsupported',
+    `state` VARCHAR(40) NOT NULL DEFAULT 'draft' COMMENT 'draft | queued | publishing | published | queued_in_inbox | failed | delete_queued | deleted | manual_share_required | manually_shared | unsupported',
     `external_post_id` VARCHAR(191) NULL,
     `external_url` VARCHAR(1000) NULL,
     `provider_publish_id` VARCHAR(191) NULL,

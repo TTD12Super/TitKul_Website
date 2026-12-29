@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import io
 import lzma
+import math
 import mimetypes
 import os
 import re
@@ -21,7 +22,9 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
+from starlette.concurrency import run_in_threadpool
 from elfinder_ftp import get_ftp_file, handle_ftp_command, handle_ftp_upload
+from thumb_service import image_process_guard
 
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
@@ -397,25 +400,30 @@ def create_elfinder_router(
             return key
         try:
             from PIL import Image, ImageOps
-            Image.MAX_IMAGE_PIXELS = 20_000_000
-            with warnings.catch_warnings():
-                warnings.simplefilter("error", Image.DecompressionBombWarning)
-                with Image.open(path) as source:
-                    if getattr(source, "n_frames", 1) > 1:
-                        source.seek(0)
-                    image = ImageOps.exif_transpose(source).copy()
-            has_alpha = "A" in image.getbands()
-            image = image.convert("RGBA" if has_alpha else "RGB")
-            image.thumbnail((96, 96), Image.Resampling.LANCZOS)
-            output = io.BytesIO()
-            image.save(output, format="PNG", optimize=True)
-            atomic_write(destination, output.getvalue())
+            with image_process_guard():
+                Image.MAX_IMAGE_PIXELS = 20_000_000
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", Image.DecompressionBombWarning)
+                    with Image.open(path) as source:
+                        if getattr(source, "n_frames", 1) > 1:
+                            source.seek(0)
+                        image = ImageOps.exif_transpose(source).copy()
+                has_alpha = "A" in image.getbands()
+                image = image.convert("RGBA" if has_alpha else "RGB")
+                image.thumbnail((96, 96), Image.Resampling.LANCZOS)
+                output = io.BytesIO()
+                image.save(output, format="PNG", optimize=True)
+                atomic_write(destination, output.getvalue())
             return key
         except Exception:
             destination.unlink(missing_ok=True)
             return None
 
     def resize_image(path: Path, args: dict[str, Any], request: Request) -> dict[str, Any]:
+        with image_process_guard():
+            return _resize_image_guarded(path, args, request)
+
+    def _resize_image_guarded(path: Path, args: dict[str, Any], request: Request) -> dict[str, Any]:
         try:
             from PIL import Image, ImageOps
             Image.MAX_IMAGE_PIXELS = 20_000_000
@@ -430,14 +438,27 @@ def create_elfinder_router(
             raise
         except Exception as exc:
             raise HTTPException(status_code=415, detail="Tệp không phải ảnh hợp lệ hoặc vượt giới hạn điểm ảnh") from exc
-        width = int(args.get("width", 0) or 0)
-        height = int(args.get("height", 0) or 0)
-        x = int(args.get("x", 0) or 0)
-        y = int(args.get("y", 0) or 0)
-        degree = int(args.get("degree", 0) or 0)
-        quality = max(1, min(100, int(args.get("quality", 85) or 85)))
+        def _parse_resize_int(raw_val: Any, default: int = 0) -> int:
+            if raw_val in (None, ""):
+                return default
+            if isinstance(raw_val, bool):
+                raise HTTPException(status_code=400, detail="Thông số chỉnh sửa ảnh không hợp lệ")
+            try:
+                fval = float(raw_val)
+                if not math.isfinite(fval):
+                    raise ValueError("non-finite")
+                return int(round(fval))
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise HTTPException(status_code=400, detail="Thông số chỉnh sửa ảnh không hợp lệ") from exc
+
+        width = _parse_resize_int(args.get("width", 0), 0)
+        height = _parse_resize_int(args.get("height", 0), 0)
+        x = _parse_resize_int(args.get("x", 0), 0)
+        y = _parse_resize_int(args.get("y", 0), 0)
+        degree = _parse_resize_int(args.get("degree", 0), 0)
+        quality = max(1, min(100, _parse_resize_int(args.get("quality", 85), 85)))
         mode = str(args.get("mode", "resize"))
-        if mode != "rotate" and (width < 1 or height < 1 or width > 10000 or height > 10000):
+        if mode != "rotate" and (width < 1 or height < 1 or width > 4096 or height > 4096):
             raise HTTPException(status_code=400, detail="Kích thước ảnh không hợp lệ")
         if mode == "propresize":
             image.thumbnail((width, height), Image.Resampling.LANCZOS)
@@ -669,15 +690,52 @@ def create_elfinder_router(
     async def connector(request: Request, current_user: Any = Depends(user_dependency)) -> Any:
         _require_elfinder_enabled()
         form = await request.form() if request.method == "POST" else None
-        args = parse_args(request, form)
-        command = str(args.get("cmd", "open"))
-        if request.method == "GET" and command not in READ_ONLY_COMMANDS:
-            raise HTTPException(status_code=405, detail="Thao tác thay đổi tệp elFinder bắt buộc dùng POST")
-        target = str(args.get("target", "l1_Lw"))
-        ftp_result = await handle_ftp_upload(command, args, form, request, int(current_user["id"]))
-        if ftp_result is not None:
-            return ftp_result
-        ftp_result = handle_ftp_command(command, args, form, request, int(current_user["id"]), roots()[0])
+        try:
+            args = parse_args(request, form)
+            command = str(args.get("cmd", "open"))
+            if request.method == "GET" and command not in READ_ONLY_COMMANDS:
+                raise HTTPException(status_code=405, detail="Thao tác thay đổi tệp elFinder bắt buộc dùng POST")
+            target = str(args.get("target", "l1_Lw"))
+            ftp_result = await handle_ftp_upload(command, args, form, request, int(current_user["id"]))
+            if ftp_result is not None:
+                return ftp_result
+            if command == "upload":
+                destination, volume, base = resolve_hash(str(args.get("target", "l1_Lw")))
+                if volume != "l1_" or not destination.is_dir():
+                    raise HTTPException(status_code=400, detail="Thư mục upload không hợp lệ")
+                uploaded = [value for key, value in (form.multi_items() if form is not None else []) if key in {"upload[]", "upload"}]
+                staged_files: list[tuple[str, bytes]] = []
+                for upload in uploaded:
+                    if not hasattr(upload, "read") or not hasattr(upload, "filename"):
+                        continue
+                    raw_filename = (upload.filename or "").replace("\\", "/")
+                    filename = Path(raw_filename).name
+                    validate_elfinder_name(filename, is_dir=False)
+                    content = await upload.read(MAX_UPLOAD_BYTES + 1)
+                    if not content or len(content) > MAX_UPLOAD_BYTES:
+                        raise HTTPException(status_code=413, detail="Tệp tải lên rỗng hoặc vượt giới hạn 25 MB")
+                    staged_files.append((filename, content))
+                if not staged_files:
+                    raise HTTPException(status_code=400, detail="Không có tệp tải lên")
+
+                def _save_elfinder_uploads() -> dict[str, Any]:
+                    added: list[dict[str, Any]] = []
+                    for fname, fbytes in staged_files:
+                        validate_upload(fname, fbytes)
+                        dest = unused_path(destination, fname, is_dir=False)
+                        atomic_write(dest, fbytes)
+                        added.append(file_stat(dest, volume, base, request))
+                    return {"added": added}
+
+                return await run_in_threadpool(_save_elfinder_uploads)
+
+            return await run_in_threadpool(_execute_sync_elfinder_command, command, target, args, form, request, int(current_user["id"]))
+        finally:
+            if form is not None:
+                await form.close()
+
+    def _execute_sync_elfinder_command(command: str, target: str, args: dict[str, Any], form: Any, request: Request, user_id: int) -> Any:
+        ftp_result = handle_ftp_command(command, args, form, request, user_id, roots()[0])
         if ftp_result is not None:
             return ftp_result
         if command in {"open", "reload"}:
@@ -890,28 +948,6 @@ def create_elfinder_router(
                         raise
                 added.append(file_stat(dest, destination_volume, destination_base, request))
             return {"added": added, "removed": removed}
-        if command == "upload":
-            destination, volume, base = resolve_hash(str(args.get("target", "l1_Lw")))
-            if volume != "l1_" or not destination.is_dir():
-                raise HTTPException(status_code=400, detail="Thư mục upload không hợp lệ")
-            uploaded = [value for key, value in (form.multi_items() if form is not None else []) if key in {"upload[]", "upload"}]
-            added: list[dict[str, Any]] = []
-            for upload in uploaded:
-                if not hasattr(upload, "read") or not hasattr(upload, "filename"):
-                    continue
-                raw_filename = (upload.filename or "").replace("\\", "/")
-                filename = Path(raw_filename).name
-                validate_elfinder_name(filename, is_dir=False)
-                content = await upload.read(MAX_UPLOAD_BYTES + 1)
-                if not content or len(content) > MAX_UPLOAD_BYTES:
-                    raise HTTPException(status_code=413, detail="Tệp tải lên rỗng hoặc vượt giới hạn 25 MB")
-                validate_upload(filename, content)
-                dest = unused_path(destination, filename, is_dir=False)
-                atomic_write(dest, content)
-                added.append(file_stat(dest, volume, base, request))
-            if not added:
-                raise HTTPException(status_code=400, detail="Không có tệp tải lên")
-            return {"added": added}
         if command in {"get", "file"}:
             path, volume, _ = resolve_hash(target)
             if path.is_dir():

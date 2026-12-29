@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 import re
 import secrets
 import struct
+import tempfile
+import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from cryptography.exceptions import InvalidTag
@@ -25,6 +29,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 SOCIAL_SECRET_MAGIC = b"SST1"
 SOCIAL_KEY_DERIVE_DOMAIN = b"sota-social-token-aead-v1\0"
 SOCIAL_AAD_DOMAIN = b"sota-social-aead-aad-v1\0"
+SOCIAL_MEDIA_SIG_DOMAIN = b"sota-social-media-delivery-v1\0"
+MEDIA_DELIVERY_TOKEN_RE = re.compile(r"^v([1-9][0-9]{0,4})\.([1-9][0-9]{8,11})\.([A-Za-z0-9_-]{24,64})$")
 MIN_ENCRYPTION_KEY_BYTES = 32
 NONCE_BYTES = 12
 TAG_MIN_BYTES = 16
@@ -38,14 +44,14 @@ _BEARER_RE = re.compile(r"(?i)\b(Bearer)\s+[A-Za-z0-9._~+/=-]+")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
 _SENSITIVE_KV_QUERY_RE = re.compile(
     r"(?i)\b("
-    r"access_token|refresh_token|page_access_token|user_access_token|"
+    r"access_token|refresh_token|page_access_token|user_access_token|appsecret_proof|"
     r"client_secret|app_secret|secret_key|api_key|x-goog-api-key|x-api-key|"
     r"authorization_code|code_verifier|code|password|passwd|pwd|id_token|user_token|login_session"
     r")\s*([=:])\s*([^\s&\"',;<>]+)"
 )
 _SENSITIVE_JSON_KV_RE = re.compile(
     r'(?i)("(?:'
-    r"access_token|refresh_token|page_access_token|user_access_token|"
+    r"access_token|refresh_token|page_access_token|user_access_token|appsecret_proof|"
     r"client_secret|app_secret|secret_key|api_key|x-goog-api-key|x-api-key|"
     r"authorization_code|code_verifier|code|password|passwd|pwd|id_token|token|secret"
     r')"'
@@ -58,6 +64,7 @@ _SENSITIVE_DICT_KEYS = frozenset({
     "refresh_token",
     "page_access_token",
     "user_access_token",
+    "appsecret_proof",
     "access_token_ciphertext",
     "refresh_token_ciphertext",
     "code_verifier",
@@ -267,6 +274,40 @@ def _derive_aead_key(version: int, raw_secret: str) -> bytes:
     return hashlib.sha256(SOCIAL_KEY_DERIVE_DOMAIN + version_bytes + secret_bytes).digest()
 
 
+SOCIAL_MASTER_KEYFILE = Path(__file__).resolve().parent / ".runtime" / "social-token-master.key"
+
+
+def ensure_social_encryption_key() -> bool:
+    """
+    Ensure a dedicated 256-bit+ SOCIAL_TOKEN_ENCRYPTION_KEY exists (either from environment
+    or persisted in `.runtime/social-token-master.key` with 0600 permissions, isolated from
+    JWT_SECRET and separate from MySQL ciphertext storage).
+    """
+    if has_encryption_key_configured():
+        return True
+    if "SOCIAL_TOKEN_ENCRYPTION_KEY" in os.environ and os.environ.get("SOCIAL_TOKEN_ENCRYPTION_KEY", "").strip() == "":
+        # Respect explicit empty override in tests; only initialize keyfile if env var is unset or empty on disk
+        pass
+    new_key = f"v1:{secrets.token_urlsafe(48)}"
+    SOCIAL_MASTER_KEYFILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        os.chmod(SOCIAL_MASTER_KEYFILE.parent, 0o700)
+    except OSError:
+        pass
+    fd, tmp_name = tempfile.mkstemp(prefix=".social-key-", dir=SOCIAL_MASTER_KEYFILE.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as out:
+            out.write((new_key + "\n").encode("ascii"))
+        os.replace(tmp_path, SOCIAL_MASTER_KEYFILE)
+        os.chmod(SOCIAL_MASTER_KEYFILE, 0o600)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return True
+
+
 def _load_key_ring() -> tuple[int, dict[int, bytes]]:
     """
     Parse SOCIAL_TOKEN_ENCRYPTION_KEY without ever falling back to JWT_SECRET.
@@ -276,6 +317,16 @@ def _load_key_ring() -> tuple[int, dict[int, bytes]]:
       2) Single secret (>= 32 UTF-8 bytes): mapped to version 1.
     """
     configured = os.getenv("SOCIAL_TOKEN_ENCRYPTION_KEY", "").strip()
+    if (
+        not configured
+        and os.getenv("SOTA_SOCIAL_DISABLE_KEYFILE", "").strip() not in {"1", "true", "yes"}
+        and SOCIAL_MASTER_KEYFILE.is_file()
+        and not SOCIAL_MASTER_KEYFILE.is_symlink()
+    ):
+        try:
+            configured = SOCIAL_MASTER_KEYFILE.read_text(encoding="ascii").strip()
+        except OSError:
+            configured = ""
     if not configured:
         raise SocialAPIError(
             status_code=503,
@@ -528,3 +579,92 @@ def parse_iso8601_to_utc(value: str, *, field_name: str = "timestamp") -> tuple[
 
     utc_naive = parsed.astimezone(timezone.utc).replace(tzinfo=None, microsecond=0)
     return utc_naive, tz_label
+
+
+def sign_media_delivery_token(
+    bucket: str,
+    filename: str,
+    *,
+    ttl_seconds: int = 3600,
+    now_epoch: int | None = None,
+) -> tuple[str, int]:
+    """
+    Create a single-object, TTL-bounded HMAC-SHA256 delivery token bound to `(bucket, filename)`
+    and keyed by the active `SOCIAL_TOKEN_ENCRYPTION_KEY` keyring version.
+    """
+    clean_bucket = str(bucket or "").strip("/")
+    clean_filename = str(filename or "").strip("/")
+    if not clean_bucket or not clean_filename or "/" in clean_bucket or "/" in clean_filename:
+        raise ValueError("Invalid media bucket or filename for signed delivery token")
+    active_version, ring = _load_key_ring()
+    key = ring[active_version]
+    clamped_ttl = max(60, min(86400, int(ttl_seconds)))
+    base_now = int(now_epoch if now_epoch is not None else time.time())
+    expires_epoch = base_now + clamped_ttl
+    msg = (
+        SOCIAL_MEDIA_SIG_DOMAIN
+        + f"{active_version}\0{expires_epoch}\0{clean_bucket}\0{clean_filename}".encode("utf-8")
+    )
+    digest = hmac.new(key, msg, hashlib.sha256).digest()[:24]
+    sig_b64 = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return f"v{active_version}.{expires_epoch}.{sig_b64}", expires_epoch
+
+
+def verify_media_delivery_token(
+    token: str,
+    bucket: str,
+    filename: str,
+    *,
+    now_epoch: int | None = None,
+) -> None:
+    """
+    Verify a single-object signed media delivery token against the active/historical keyring.
+    Raises `SocialAPIError` (403 on bad signature, 410 on expired TTL, 503 if keyring missing).
+    """
+    clean_bucket = str(bucket or "").strip("/")
+    clean_filename = str(filename or "").strip("/")
+    match = MEDIA_DELIVERY_TOKEN_RE.fullmatch(str(token or "").strip())
+    if not match or not clean_bucket or not clean_filename or "/" in clean_bucket or "/" in clean_filename:
+        raise SocialAPIError(
+            status_code=403,
+            code="invalid_media_signature",
+            message="Chữ ký truy cập tệp media không hợp lệ.",
+            retryable=False,
+        )
+    version = int(match.group(1))
+    expires_epoch = int(match.group(2))
+    provided_sig = match.group(3)
+
+    _, ring = _load_key_ring()
+    key = ring.get(version)
+    if key is None:
+        raise SocialAPIError(
+            status_code=403,
+            code="invalid_media_signature",
+            message="Phiên bản khóa chữ ký tệp media không còn hiệu lực.",
+            retryable=False,
+        )
+
+    msg = (
+        SOCIAL_MEDIA_SIG_DOMAIN
+        + f"{version}\0{expires_epoch}\0{clean_bucket}\0{clean_filename}".encode("utf-8")
+    )
+    expected_digest = hmac.new(key, msg, hashlib.sha256).digest()[:24]
+    expected_sig = base64.urlsafe_b64encode(expected_digest).rstrip(b"=").decode("ascii")
+    if not hmac.compare_digest(provided_sig, expected_sig):
+        raise SocialAPIError(
+            status_code=403,
+            code="invalid_media_signature",
+            message="Chữ ký truy cập tệp media không khớp với đối tượng được cấp phép.",
+            retryable=False,
+        )
+
+    curr_epoch = int(now_epoch if now_epoch is not None else time.time())
+    if curr_epoch > expires_epoch:
+        raise SocialAPIError(
+            status_code=410,
+            code="media_link_expired",
+            message="Liên kết tải tệp media tạm thời đã hết hạn.",
+            retryable=False,
+        )
+

@@ -15,11 +15,19 @@ class PublicDatabaseProvisioningTests(unittest.TestCase):
     def test_grants_are_limited_to_public_content_and_form_inserts(self) -> None:
         grants = build_grant_statements("titkul_schema", "table_", "titkul_public_api", "127.0.0.1")
 
-        self.assertEqual(len(grants), 9)
+        self.assertEqual(len(grants), 11)
         self.assertTrue(all(statement.startswith("GRANT SELECT ON") for statement in grants[:7]))
         self.assertTrue(all(statement.startswith("GRANT INSERT ON") for statement in grants[7:9]))
         self.assertIn("`table_contact`", grants[7])
         self.assertIn("`table_newsletter`", grants[8])
+        self.assertEqual(
+            grants[9],
+            "GRANT SELECT, INSERT, DELETE ON `titkul_schema`.`table_counter` TO 'titkul_public_api'@'127.0.0.1'",
+        )
+        self.assertEqual(
+            grants[10],
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON `titkul_schema`.`table_user_online` TO 'titkul_public_api'@'127.0.0.1'",
+        )
         self.assertIn("`titkul_public_api_config`", grants[6])
         self.assertFalse(any("ALL PRIVILEGES" in statement for statement in grants))
 
