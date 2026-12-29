@@ -32,7 +32,7 @@ export function RebuildHeader({ compact = false }: { compact?: boolean }) {
         </div>
       </div>
       <div className="site-container site-header__main max-w-7xl mx-auto px-5 h-[72px] flex items-center justify-between gap-6">
-        <a className="site-brand flex items-center shrink-0 group" href="/trang-chu" aria-label="TITKUL, về trang chủ"><img src="/assets/images/titkul/titkul-company-logo.png" alt="TITKUL" className="h-11 w-[148px] object-cover transition-transform duration-300 group-hover:scale-105" /></a>
+        <a className="site-brand flex items-center shrink-0 group" href="/" aria-label="TITKUL, về trang Landing Page"><img src="/assets/images/titkul/titkul-company-logo.png" alt="TITKUL" className="h-11 w-[148px] object-cover transition-transform duration-300 group-hover:scale-105" /></a>
         <button className="site-menu-toggle tk-mobile-only lg:hidden flex flex-col justify-center items-center w-10 h-10 rounded-xl border border-tk-line bg-white cursor-pointer gap-1.5" type="button" aria-controls="site-nav" aria-expanded={open} aria-label={open ? "Đóng menu" : "Mở menu"} onClick={() => setOpen((value) => !value)}>
           <span className="w-5 h-0.5 bg-tk-navy" /><span className="w-5 h-0.5 bg-tk-navy" /><span className="w-5 h-0.5 bg-tk-navy" />
         </button>

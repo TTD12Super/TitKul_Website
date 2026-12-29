@@ -1,4 +1,4 @@
-const staticRoutes = ["/trang-chu", "/san-pham", "/case-study", "/tin-tuc", "/du-an", "/dich-vu", "/tinh-nang-noi-bat", "/huong-dan-su-dung", "/video", "/van-ban-phap-ly", "/lien-he"];
+const staticRoutes = ["/", "/trang-chu", "/san-pham", "/case-study", "/tin-tuc", "/du-an", "/dich-vu", "/tinh-nang-noi-bat", "/huong-dan-su-dung", "/video", "/gioi-thieu", "/van-ban-phap-ly", "/lien-he"];
 const articleTypes = ["tin-tuc", "du-an", "dich-vu", "tinh-nang", "huong-dan", "case-study"];
 
 function escapeXml(value: string) {
