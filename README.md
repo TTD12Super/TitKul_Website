@@ -119,7 +119,7 @@ cd public_site_phothong && npm install && npm run build && npm run start
 
 ## 5. Chạy bằng Docker Compose & Pipeline CI/CD (GitHub Actions)
 
-Mặc định (Giai đoạn 1), cấu hình Docker Compose và CI/CD được tối ưu để **chỉ khởi chạy Website TITKUL Chính (`titkul.vn`) + Hệ thống Sota** (`mariadb`, `sota_api` + giao diện `/sota/`, `social_worker`, `public_site_api`, `public_site_react` và `nginx`). Hai website vệ tinh (`public_site_mamnon`, `public_site_phothong`) đã có sẵn `Dockerfile` nhưng được giữ ở chế độ chờ (`profiles: ["mamnon"]`, `profiles: ["phothong"]`), không tốn tài nguyên server cho tới khi triển khai Giai đoạn 2.
+Mặc định (Giai đoạn 1), cấu hình Docker Compose và CI/CD được tối ưu để **chỉ khởi chạy Website TITKUL Chính (`titkul.vn`) + Hệ thống Sota** (`mariadb`, `sota_api` + giao diện `/sota/`, `social_worker` cho Facebook/Zalo/tác vụ chung, `social_worker_tiktok` chuyên trách TikTok, `public_site_api`, `public_site_react` và `nginx`). Hai website vệ tinh (`public_site_mamnon`, `public_site_phothong`) đã có sẵn `Dockerfile` nhưng được giữ ở chế độ chờ (`profiles: ["mamnon"]`, `profiles: ["phothong"]`), không tốn tài nguyên server cho tới khi triển khai Giai đoạn 2.
 
 ### Khởi chạy Website Chính + Sota bằng Docker Compose
 
@@ -127,11 +127,16 @@ Mặc định (Giai đoạn 1), cấu hình Docker Compose và CI/CD được t�
 cp .env.docker.example .env.docker
 # Cập nhật mật khẩu DB, JWT_SECRET, SOCIAL_TOKEN_ENCRYPTION_KEY và MAIN_DOMAIN trong .env.docker
 
-# Cách 1: Tự build và chạy 6 container (Web chính + Sota) tại chỗ
+# Cách 1: Tự build và chạy cụm container (Web chính + Sota + 2 worker) tại chỗ
 docker compose --env-file .env.docker up -d --build
+# Nếu import từ DB gốc Titkul hoặc cập nhật DB đã có sẵn dữ liệu:
+docker compose --env-file .env.docker run --rm --no-deps sota_api python scripts/apply_production_migrations.py
 
 # Cách 2: Kéo image đã build sẵn từ GitHub Container Registry (tiết kiệm RAM trên VPS)
 docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml pull
+docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml up -d mariadb
+docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml \
+  run --rm --no-deps sota_api python scripts/apply_production_migrations.py
 docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml up -d --remove-orphans
 ```
 
@@ -144,7 +149,7 @@ docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.pr
   4. Kiểm tra `docker compose config` và build thử 3 Docker image chính (`sota-api`, `public-site-api`, `public-site-react`) với bộ nhớ đệm GitHub Actions (`Buildx GHA cache`).
 - **CD ([`.github/workflows/cd-deploy.yml`](./.github/workflows/cd-deploy.yml)):** Khi push lên `main` (hoặc bấm chạy thủ công `workflow_dispatch`):
   1. Build và đẩy 3 Docker image (`sota-api`, `public-site-api`, `public-site-react`) gắn tag `latest` + `sha-<commit>` lên **GitHub Container Registry (`ghcr.io`)**.
-  2. Tự động SSH vào VPS Production (khi đã cấu hình GitHub Secrets `PROD_SSH_HOST`, `PROD_SSH_USER`, `PROD_SSH_KEY`, `PROD_DEPLOY_PATH`), kéo image mới, cập nhật container không gián đoạn và kiểm tra `/api/health` của các backend.
+  2. Tự động SSH vào VPS Production (khi đã cấu hình GitHub Secrets `PROD_SSH_HOST`, `PROD_SSH_USER`, `PROD_SSH_KEY`, `PROD_DEPLOY_PATH`), kéo image mới, chạy migration idempotent `scripts/apply_production_migrations.py` (`001 → 005` + SQL `VIEW` `titkul_public_api_config`) trên DB đang chạy trước khi khởi động container phiên bản mới, sau đó xác minh `/api/health` và cả hai tiến trình `social_worker` + `social_worker_tiktok`.
 
 ---
 

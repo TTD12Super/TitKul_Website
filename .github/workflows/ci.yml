@@ -43,13 +43,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg mariadb-client
 
-      - name: Bootstrap core schema & apply all Sota SQL migrations
+      - name: Bootstrap core schema
         run: |
           mysql -h 127.0.0.1 -P 3306 -u root -pci_root_password titkul_ci < deploy/sql/000_bootstrap_core_schema.sql
-          for sql_file in sota_api/migrations/*.sql; do
-            echo "Applying $sql_file..."
-            mysql -h 127.0.0.1 -P 3306 -u root -pci_root_password titkul_ci < "$sql_file"
-          done
 
       - name: Set up Python 3.13
         uses: actions/setup-python@v5
@@ -90,6 +86,13 @@ jobs:
           PUBLIC_ALLOWED_ORIGINS=http://127.0.0.1:3001
           EOF
 
+      - name: Apply idempotent production migrations (`001`–`005` + `titkul_public_api_config` VIEW)
+        working-directory: sota_api
+        run: |
+          python scripts/apply_production_migrations.py --wait-seconds 30
+          # Run a second time to prove strict idempotency on an already-migrated database!
+          python scripts/apply_production_migrations.py --wait-seconds 10
+
       - name: Byte-compile all Python modules
         run: |
           python -m py_compile sota_api/*.py sota_api/social_providers/*.py sota_api/scripts/*.py sota_api/tests/*.py
@@ -113,7 +116,8 @@ jobs:
             tests.test_social_activity_monitor \
             tests.test_tiktok_m1_backend \
             tests.test_worker_reliability_and_monitoring \
-            tests.test_social_dual_worker_queues -v
+            tests.test_social_dual_worker_queues \
+            tests.test_production_migrations -v
 
       - name: Run `public_site_api` test suite
         working-directory: public_site_api

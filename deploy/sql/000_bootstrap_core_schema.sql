@@ -261,9 +261,10 @@ CREATE TABLE IF NOT EXISTS `table_setting` (
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-CREATE TABLE IF NOT EXISTS `titkul_public_api_config` (
-  `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
-  `hotline` varchar(40) DEFAULT '0942429989',
-  `zalo` varchar(40) DEFAULT '0942429989',
-  PRIMARY KEY (`id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE OR REPLACE SQL SECURITY INVOKER VIEW `titkul_public_api_config` AS
+SELECT
+  CASE WHEN JSON_VALID(`options`) THEN JSON_UNQUOTE(JSON_EXTRACT(`options`, '$.hotline')) ELSE NULL END AS hotline,
+  CASE WHEN JSON_VALID(`options`) THEN JSON_UNQUOTE(JSON_EXTRACT(`options`, '$.zalo')) ELSE NULL END AS zalo
+FROM `table_setting`
+ORDER BY `id` DESC
+LIMIT 1;

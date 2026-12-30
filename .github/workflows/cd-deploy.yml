@@ -125,6 +125,20 @@ jobs:
             export IMAGE_TAG="sha-${{ github.sha }}"
 
             docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml pull
+
+            echo "Ensuring MariaDB container is up before running idempotent production migrations..."
+            docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml up -d mariadb
+            for i in $(seq 1 20); do
+              if [ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}running{{end}}' titkul-mariadb 2>/dev/null || echo starting)" = "healthy" ]; then
+                break
+              fi
+              sleep 2
+            done
+
+            echo "Applying idempotent SQL migrations (001..005) & titkul_public_api_config VIEW..."
+            docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml \
+              run --rm --no-deps sota_api python scripts/apply_production_migrations.py --wait-seconds 45
+
             docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml up -d --remove-orphans
 
             echo "Waiting for healthchecks & worker services..."
