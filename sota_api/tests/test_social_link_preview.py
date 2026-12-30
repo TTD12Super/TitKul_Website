@@ -58,6 +58,7 @@ class SocialLinkPreviewTests(unittest.TestCase):
 
     def test_04_local_titkul_article_slug_resolves_thumbnail_and_title(self) -> None:
         sota_app.app.dependency_overrides[sota_app.get_current_user] = lambda: {"id": 1, "username": "admin"}
+        seeded_id: int | None = None
         try:
             client = TestClient(sota_app.app)
             with sota_app.connection() as conn, conn.cursor() as cur:
@@ -66,6 +67,20 @@ class SocialLinkPreviewTests(unittest.TestCase):
                     "WHERE type='tin-tuc' AND hienthi>0 AND photo<>'' ORDER BY id DESC LIMIT 1"
                 )
                 sample = cur.fetchone()
+                if sample is None:
+                    cur.execute(
+                        f"INSERT INTO `{sota_app.table_name('news')}` "
+                        "(`type`, `tenvi`, `tenkhongdauvi`, `motavi`, `noidungvi`, `photo`, `hienthi`, `stt`, `ngaytao`, `sites`) "
+                        "VALUES ('tin-tuc', 'Bài tin tức kiểm thử link preview', 'bai-tin-tuc-kiem-thu-link-preview', "
+                        "'Tóm tắt bài kiểm thử', '<p>Nội dung</p>', 'ci-link-preview-thumb.jpg', 1, 1, 1735500000, 'main')"
+                    )
+                    seeded_id = int(cur.lastrowid)
+                    conn.commit()
+                    sample = {
+                        "tenkhongdauvi": "bai-tin-tuc-kiem-thu-link-preview",
+                        "tenvi": "Bài tin tức kiểm thử link preview",
+                        "photo": "ci-link-preview-thumb.jpg",
+                    }
             self.assertIsNotNone(sample)
             r = client.get(
                 "/api/admin/social/link-preview",
@@ -78,6 +93,10 @@ class SocialLinkPreviewTests(unittest.TestCase):
             self.assertEqual(body["local_bucket"], "news")
             self.assertEqual(body["local_filename"], sample["photo"])
         finally:
+            if seeded_id is not None:
+                with sota_app.connection() as conn, conn.cursor() as cur:
+                    cur.execute(f"DELETE FROM `{sota_app.table_name('news')}` WHERE id=%s", (seeded_id,))
+                    conn.commit()
             sota_app.app.dependency_overrides.pop(sota_app.get_current_user, None)
 
     def test_05_facebook_publish_auto_attaches_link_from_message_when_no_media(self) -> None:

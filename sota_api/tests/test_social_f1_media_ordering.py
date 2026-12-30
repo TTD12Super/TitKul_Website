@@ -581,6 +581,7 @@ class SocialF1MediaOrderingTests(unittest.TestCase):
     def test_06_published_facebook_blocks_media_mutation_and_published_zalo_oa_allows_media_edit(self) -> None:
         with (
             _mariadb_f1_shadow_tables("pub_edit") as (shadow_table_fn, shadow_map),
+            patch.dict(os.environ, {"ZALO_APP_ID": "ci_test_zalo_app_id", "ZALO_APP_SECRET": "ci_test_zalo_app_secret"}),
             patch("social_publishing.get_social_media_public_base_url", return_value="https://cdn.titkul.test"),
             patch("social_worker.upload_media_to_r2", return_value=None),
             patch(
