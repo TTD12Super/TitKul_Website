@@ -229,10 +229,30 @@ class PublicDbAccountGrantTests(unittest.TestCase):
     """IT-PUB-16: the real read-only public DB account can read the new column."""
 
     def test_it16_public_account_can_select_sites_column(self) -> None:
+        seeded_id: int | None = None
+        admin_conn = None
         try:
             row = public_api.one(f"SELECT sites FROM {public_api.table('news')} LIMIT 1")
+            if row is None and SOTA_ENV.exists():
+                admin_conn = _admin_connect()
+                with admin_conn.cursor() as cur:
+                    cur.execute(
+                        f"INSERT INTO {public_api.table('news')} "
+                        "(`type`, `tenvi`, `tenkhongdauvi`, `hienthi`, `stt`, `ngaytao`, `sites`) "
+                        "VALUES ('tin-tuc', '[IT-16] Probe sites grant', 'it16-probe-sites-grant', 1, 1, 0, 'main')"
+                    )
+                    seeded_id = int(cur.lastrowid)
+                row = public_api.one(f"SELECT sites FROM {public_api.table('news')} WHERE id=%s LIMIT 1", (seeded_id,))
         except Exception as exc:  # pragma: no cover - environment dependent
             self.skipTest(f"public DB unavailable: {exc}")
+        finally:
+            if admin_conn is not None:
+                try:
+                    if seeded_id is not None:
+                        with admin_conn.cursor() as cur:
+                            cur.execute(f"DELETE FROM {public_api.table('news')} WHERE id=%s", (seeded_id,))
+                finally:
+                    admin_conn.close()
         self.assertIsNotNone(row)
         self.assertIn("sites", row)
 
