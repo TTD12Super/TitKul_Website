@@ -1,0 +1,33 @@
+# Git & OS metadata
+.git
+.gitignore
+.DS_Store
+Thumbs.db
+
+# Node & Next.js build caches
+**/node_modules
+**/.next
+**/out
+**/*.tsbuildinfo
+
+# Python virtualenvs & caches
+**/.venv
+**/__pycache__
+**/*.py[cod]
+
+# Secrets & local runtime state (never bake into images!)
+**/.env
+**/.env.*
+sota_api/.runtime
+upload
+uploads
+caches
+logs
+**/*.log
+
+# Archives, local tools & QA screenshots
+reviewer_evidence
+Tong_hop_hinh_anh_Titkul
+tools
+**/*.zip
+**/*.mp4

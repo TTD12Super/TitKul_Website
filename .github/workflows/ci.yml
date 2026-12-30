@@ -1,0 +1,227 @@
+name: CI — Build & Test TITKUL Services
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ===========================================================================
+  # 1. Backend FastAPI (`sota_api` + `public_site_api`) + Real MariaDB 11.4
+  # ===========================================================================
+  backend-tests:
+    name: FastAPI Backends & MariaDB Integration
+    runs-on: ubuntu-latest
+
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: ci_root_password
+          MARIADB_DATABASE: titkul_ci
+          MARIADB_USER: titkul_ci_user
+          MARIADB_PASSWORD: titkul_ci_password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system packages (ffmpeg & MariaDB client)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg mariadb-client
+
+      - name: Bootstrap core schema & apply all Sota SQL migrations
+        run: |
+          mysql -h 127.0.0.1 -P 3306 -u root -pci_root_password titkul_ci < deploy/sql/000_bootstrap_core_schema.sql
+          for sql_file in sota_api/migrations/*.sql; do
+            echo "Applying $sql_file..."
+            mysql -h 127.0.0.1 -P 3306 -u root -pci_root_password titkul_ci < "$sql_file"
+          done
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+          cache-dependency-path: |
+            sota_api/requirements.txt
+            public_site_api/requirements.txt
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r sota_api/requirements.txt -r public_site_api/requirements.txt
+
+      - name: Prepare ephemeral CI `.env` files
+        run: |
+          cat > sota_api/.env <<'EOF'
+          APP_ENV=development
+          DB_HOST=127.0.0.1
+          DB_PORT=3306
+          DB_NAME=titkul_ci
+          DB_USER=titkul_ci_user
+          DB_PASSWORD=titkul_ci_password
+          DB_PREFIX=table_
+          JWT_SECRET=ci_test_jwt_secret_at_least_32_characters_long_12345
+          SOCIAL_TOKEN_ENCRYPTION_KEY=ci_test_social_encryption_key_32_chars_long_12345
+          PUBLIC_BASE_URL=https://titkul.vn
+          EOF
+
+          cat > public_site_api/.env <<'EOF'
+          PUBLIC_DB_HOST=127.0.0.1
+          PUBLIC_DB_PORT=3306
+          PUBLIC_DB_NAME=titkul_ci
+          PUBLIC_DB_USER=titkul_ci_user
+          PUBLIC_DB_PASSWORD=titkul_ci_password
+          PUBLIC_DB_PREFIX=table_
+          PUBLIC_ALLOWED_ORIGINS=http://127.0.0.1:3001
+          EOF
+
+      - name: Byte-compile all Python modules
+        run: |
+          python -m py_compile sota_api/*.py sota_api/social_providers/*.py sota_api/scripts/*.py sota_api/tests/*.py
+          python -m py_compile public_site_api/app.py public_site_api/tests/*.py
+
+      - name: Run `sota_api` test suite
+        working-directory: sota_api
+        run: |
+          PYTHONPATH=. python -m unittest \
+            tests.test_multisite_l1_unit \
+            tests.test_multisite_l2_integration \
+            tests.test_news_gallery_upload \
+            tests.test_rich_html_cke \
+            tests.test_social_link_preview \
+            tests.test_social_media_storage \
+            tests.test_video_multipart \
+            tests.test_social_f1_media_ordering \
+            tests.test_social_f2_video \
+            tests.test_social_f3_reverse_sync \
+            tests.test_social_f4_summary \
+            tests.test_social_activity_monitor \
+            tests.test_tiktok_m1_backend \
+            tests.test_worker_reliability_and_monitoring \
+            tests.test_social_dual_worker_queues -v
+
+      - name: Run `public_site_api` test suite
+        working-directory: public_site_api
+        run: |
+          PYTHONPATH=. python -m unittest \
+            tests.test_multisite_l1_unit \
+            tests.test_multisite_l2_integration \
+            tests.test_public_config \
+            tests.test_public_localization \
+            tests.test_public_media \
+            tests.test_public_registration \
+            tests.test_public_visits \
+            tests.test_import_public_db_config -v
+
+  # ===========================================================================
+  # 2. Sota Admin React 19 + TypeScript + Vite SPA Build
+  # ===========================================================================
+  sota-admin-build:
+    name: Sota Admin SPA (TypeScript + Vite)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: sota_admin/package-lock.json
+
+      - name: Install & Build Sota Admin (`../sota`)
+        working-directory: sota_admin
+        run: |
+          npm ci
+          npm run build
+          test -f ../sota/index.html
+
+  # ===========================================================================
+  # 3. Website TITKUL Chính (`public_site_react`) — Typecheck, Unit Test & Build
+  # ===========================================================================
+  main-public-site:
+    name: Website Chính (public_site_react)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: public_site_react/package-lock.json
+
+      - name: Install, Typecheck, Unit Test & Production Build
+        working-directory: public_site_react
+        env:
+          PUBLIC_SITE_URL: https://titkul.vn
+          PUBLIC_SITE_API_URL: http://127.0.0.1:8102
+          TITKUL_PRESCHOOL_URL: ""
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
+  # ===========================================================================
+  # 4. Docker Compose Validation & Phase 1 Container Image Builds (Web chính + Sota)
+  # ===========================================================================
+  docker-build-smoke:
+    name: Docker Build (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    needs: [backend-tests, sota-admin-build, main-public-site]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: sota-api
+            dockerfile: sota_api/Dockerfile
+          - name: public-site-api
+            dockerfile: public_site_api/Dockerfile
+          - name: public-site-react
+            dockerfile: public_site_react/Dockerfile
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate `docker-compose.yml` & `docker-compose.prod.yml`
+        run: |
+          cp .env.docker.example .env.docker
+          docker compose --env-file .env.docker config --quiet
+          docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml config --quiet
+          docker compose --env-file .env.docker config --services | grep -qx "social_worker"
+          docker compose --env-file .env.docker config --services | grep -qx "social_worker_tiktok"
+          IMAGE_TAG=sha-ci-check docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml config \
+            | grep -c "sota-api:sha-ci-check" | grep -qx "3"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build `${{ matrix.name }}` Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: false
+          load: false
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}

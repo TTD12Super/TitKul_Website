@@ -1,0 +1,380 @@
+# =============================================================================
+# TITKUL Docker Compose Stack
+#
+# Giai đoạn 1 (Mặc định): Chỉ khởi chạy Website TITKUL Chính + Hệ thống Sota
+#   (mariadb, sota_api + /sota/, social_worker, social_worker_tiktok, public_site_api, public_site_react, nginx)
+#   cp .env.docker.example .env.docker
+#   docker compose --env-file .env.docker up -d --build
+#
+# Giai đoạn 2 (Tùy chọn về sau khi đã có tên miền riêng cho Mầm non / Phổ thông):
+#   docker compose --env-file .env.docker --profile mamnon up -d --build
+#   docker compose --env-file .env.docker --profile phothong up -d --build
+# =============================================================================
+
+services:
+  # ---------------------------------------------------------------------------
+  # 1. MariaDB 11.4 Database
+  # ---------------------------------------------------------------------------
+  mariadb:
+    image: mariadb:11.4
+    container_name: titkul-mariadb
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --max-connections=250
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Set DB_ROOT_PASSWORD in .env.docker}
+      MARIADB_DATABASE: ${DB_NAME:-sota_titkul}
+      MARIADB_USER: ${DB_USER:-sota_app}
+      MARIADB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env.docker}
+    volumes:
+      - mariadb_data:/var/lib/mysql
+      - ./deploy/sql/000_bootstrap_core_schema.sql:/docker-entrypoint-initdb.d/000_bootstrap_core_schema.sql:ro
+      - ./sota_api/migrations/001_add_password_hash_v2.sql:/docker-entrypoint-initdb.d/001_add_password_hash_v2.sql:ro
+      - ./sota_api/migrations/002_social_publishing.sql:/docker-entrypoint-initdb.d/002_social_publishing.sql:ro
+      - ./sota_api/migrations/003_social_reverse_sync_f3.sql:/docker-entrypoint-initdb.d/003_social_reverse_sync_f3.sql:ro
+      - ./sota_api/migrations/004_social_activity_monitor.sql:/docker-entrypoint-initdb.d/004_social_activity_monitor.sql:ro
+      - ./sota_api/migrations/005_news_multi_site.sql:/docker-entrypoint-initdb.d/005_news_multi_site.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "healthcheck.sh --connect --innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - titkul_net
+
+  # ---------------------------------------------------------------------------
+  # 2. Sota Admin Backend (`sota_api` + compiled `/sota/` SPA)
+  # ---------------------------------------------------------------------------
+  sota_api:
+    build:
+      context: .
+      dockerfile: sota_api/Dockerfile
+    image: titkul-sota-api:local
+    container_name: titkul-sota-api
+    restart: unless-stopped
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      DB_HOST: ${DB_HOST:-mariadb}
+      DB_PORT: ${DB_PORT:-3306}
+      DB_NAME: ${DB_NAME:-sota_titkul}
+      DB_USER: ${DB_USER:-sota_app}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_PREFIX: ${DB_PREFIX:-table_}
+      DB_POOL_SIZE: ${SOTA_DB_POOL_SIZE:-12}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (>=32 chars) in .env.docker}
+      SOTA_LEGACY_SECRET: ${SOTA_LEGACY_SECRET:-}
+      SOTA_LEGACY_SALT: ${SOTA_LEGACY_SALT:-}
+      SOCIAL_TOKEN_ENCRYPTION_KEY: ${SOCIAL_TOKEN_ENCRYPTION_KEY:?Set SOCIAL_TOKEN_ENCRYPTION_KEY in .env.docker}
+      PUBLIC_BASE_URL: ${MAIN_SITE_URL:-https://titkul.vn}
+      API_PUBLIC_BASE_URL: ${MAIN_SITE_URL:-https://titkul.vn}
+      SOCIAL_MEDIA_PUBLIC_BASE_URL: ${SOCIAL_MEDIA_PUBLIC_BASE_URL:-https://titkul.vn}
+      TRUSTED_ORIGINS: ${TRUSTED_ORIGINS:-https://titkul.vn}
+      SOTA_TRUSTED_PROXIES: ${SOTA_TRUSTED_PROXIES:-127.0.0.1,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      ZALO_APP_ID: ${ZALO_APP_ID:-}
+      ZALO_APP_SECRET: ${ZALO_APP_SECRET:-}
+      META_APP_ID: ${META_APP_ID:-}
+      META_APP_SECRET: ${META_APP_SECRET:-}
+      TIKTOK_CLIENT_KEY: ${TIKTOK_CLIENT_KEY:-}
+      TIKTOK_CLIENT_SECRET: ${TIKTOK_CLIENT_SECRET:-}
+      R2_ENDPOINT_URL: ${R2_ENDPOINT_URL:-}
+      R2_BUCKET_NAME: ${R2_BUCKET_NAME:-}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SOCIAL_WORKER_MODE: split
+      SOCIAL_WORKER_GENERAL_HEARTBEAT_PATH: /app/sota_api/.runtime/social-worker-general-heartbeat.json
+      SOCIAL_WORKER_TIKTOK_HEARTBEAT_PATH: /app/sota_api/.runtime/social-worker-tiktok-heartbeat.json
+    volumes:
+      - ./upload:/app/upload
+      - sota_caches:/app/caches
+      - sota_runtime:/app/sota_api/.runtime
+    expose:
+      - "8101"
+    networks:
+      - titkul_net
+
+  # ---------------------------------------------------------------------------
+  # 3a. Social Publishing Worker — General Queue (Facebook, Zalo & shared jobs)
+  # ---------------------------------------------------------------------------
+  social_worker:
+    image: titkul-sota-api:local
+    container_name: titkul-social-worker
+    restart: unless-stopped
+    depends_on:
+      sota_api:
+        condition: service_healthy
+    command:
+      [
+        "python",
+        "-m",
+        "social_worker",
+        "--queue",
+        "general",
+        "--heartbeat-path",
+        "/app/sota_api/.runtime/social-worker-general-heartbeat.json",
+        "--interval",
+        "4",
+        "--lease-seconds",
+        "90",
+        "--batch-size",
+        "10",
+      ]
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      DB_HOST: ${DB_HOST:-mariadb}
+      DB_PORT: ${DB_PORT:-3306}
+      DB_NAME: ${DB_NAME:-sota_titkul}
+      DB_USER: ${DB_USER:-sota_app}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_PREFIX: ${DB_PREFIX:-table_}
+      JWT_SECRET: ${JWT_SECRET}
+      SOCIAL_TOKEN_ENCRYPTION_KEY: ${SOCIAL_TOKEN_ENCRYPTION_KEY}
+      SOCIAL_WORKER_QUEUE: general
+      SOCIAL_WORKER_HEARTBEAT_PATH: /app/sota_api/.runtime/social-worker-general-heartbeat.json
+      PUBLIC_BASE_URL: ${MAIN_SITE_URL:-https://titkul.vn}
+      API_PUBLIC_BASE_URL: ${MAIN_SITE_URL:-https://titkul.vn}
+      SOCIAL_MEDIA_PUBLIC_BASE_URL: ${SOCIAL_MEDIA_PUBLIC_BASE_URL:-https://titkul.vn}
+      ZALO_APP_ID: ${ZALO_APP_ID:-}
+      ZALO_APP_SECRET: ${ZALO_APP_SECRET:-}
+      META_APP_ID: ${META_APP_ID:-}
+      META_APP_SECRET: ${META_APP_SECRET:-}
+      TIKTOK_CLIENT_KEY: ${TIKTOK_CLIENT_KEY:-}
+      TIKTOK_CLIENT_SECRET: ${TIKTOK_CLIENT_SECRET:-}
+      R2_ENDPOINT_URL: ${R2_ENDPOINT_URL:-}
+      R2_BUCKET_NAME: ${R2_BUCKET_NAME:-}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+    volumes:
+      - ./upload:/app/upload
+      - sota_runtime:/app/sota_api/.runtime
+    healthcheck:
+      disable: true
+    networks:
+      - titkul_net
+
+  # ---------------------------------------------------------------------------
+  # 3b. Social Publishing Worker — Dedicated TikTok Queue (`social_worker_tiktok`)
+  # ---------------------------------------------------------------------------
+  social_worker_tiktok:
+    image: titkul-sota-api:local
+    container_name: titkul-social-worker-tiktok
+    restart: unless-stopped
+    depends_on:
+      sota_api:
+        condition: service_healthy
+    command:
+      [
+        "python",
+        "-m",
+        "social_worker",
+        "--queue",
+        "tiktok",
+        "--heartbeat-path",
+        "/app/sota_api/.runtime/social-worker-tiktok-heartbeat.json",
+        "--interval",
+        "4",
+        "--lease-seconds",
+        "90",
+        "--batch-size",
+        "5",
+      ]
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      DB_HOST: ${DB_HOST:-mariadb}
+      DB_PORT: ${DB_PORT:-3306}
+      DB_NAME: ${DB_NAME:-sota_titkul}
+      DB_USER: ${DB_USER:-sota_app}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_PREFIX: ${DB_PREFIX:-table_}
+      JWT_SECRET: ${JWT_SECRET}
+      SOCIAL_TOKEN_ENCRYPTION_KEY: ${SOCIAL_TOKEN_ENCRYPTION_KEY}
+      SOCIAL_WORKER_QUEUE: tiktok
+      SOCIAL_WORKER_HEARTBEAT_PATH: /app/sota_api/.runtime/social-worker-tiktok-heartbeat.json
+      PUBLIC_BASE_URL: ${MAIN_SITE_URL:-https://titkul.vn}
+      API_PUBLIC_BASE_URL: ${MAIN_SITE_URL:-https://titkul.vn}
+      SOCIAL_MEDIA_PUBLIC_BASE_URL: ${SOCIAL_MEDIA_PUBLIC_BASE_URL:-https://titkul.vn}
+      ZALO_APP_ID: ${ZALO_APP_ID:-}
+      ZALO_APP_SECRET: ${ZALO_APP_SECRET:-}
+      META_APP_ID: ${META_APP_ID:-}
+      META_APP_SECRET: ${META_APP_SECRET:-}
+      TIKTOK_CLIENT_KEY: ${TIKTOK_CLIENT_KEY:-}
+      TIKTOK_CLIENT_SECRET: ${TIKTOK_CLIENT_SECRET:-}
+      R2_ENDPOINT_URL: ${R2_ENDPOINT_URL:-}
+      R2_BUCKET_NAME: ${R2_BUCKET_NAME:-}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+    volumes:
+      - ./upload:/app/upload
+      - sota_runtime:/app/sota_api/.runtime
+    healthcheck:
+      disable: true
+    networks:
+      - titkul_net
+
+  # ---------------------------------------------------------------------------
+  # 4. Public Website API (`public_site_api`)
+  # ---------------------------------------------------------------------------
+  public_site_api:
+    build:
+      context: .
+      dockerfile: public_site_api/Dockerfile
+    image: titkul-public-site-api:local
+    container_name: titkul-public-site-api
+    restart: unless-stopped
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    environment:
+      PUBLIC_DB_HOST: ${PUBLIC_DB_HOST:-mariadb}
+      PUBLIC_DB_PORT: ${PUBLIC_DB_PORT:-3306}
+      PUBLIC_DB_NAME: ${DB_NAME:-sota_titkul}
+      PUBLIC_DB_USER: ${PUBLIC_DB_USER:-sota_app}
+      PUBLIC_DB_PASSWORD: ${PUBLIC_DB_PASSWORD:-${DB_PASSWORD}}
+      PUBLIC_DB_PREFIX: ${DB_PREFIX:-table_}
+      PUBLIC_DB_POOL_SIZE: ${PUBLIC_DB_POOL_SIZE:-12}
+      PUBLIC_SITE_ROOT: /app
+      PUBLIC_ALLOWED_ORIGINS: ${PUBLIC_ALLOWED_ORIGINS:-https://titkul.vn}
+      PUBLIC_TRUSTED_PROXIES: ${PUBLIC_TRUSTED_PROXIES:-127.0.0.1,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16}
+      PUBLIC_RECAPTCHA_ACTIVE: ${PUBLIC_RECAPTCHA_ACTIVE:-false}
+      PUBLIC_RECAPTCHA_SITE_KEY: ${PUBLIC_RECAPTCHA_SITE_KEY:-}
+      PUBLIC_SMTP_HOST: ${PUBLIC_SMTP_HOST:-}
+      PUBLIC_SMTP_PORT: ${PUBLIC_SMTP_PORT:-587}
+      PUBLIC_SMTP_USER: ${PUBLIC_SMTP_USER:-}
+      PUBLIC_SMTP_PASSWORD: ${PUBLIC_SMTP_PASSWORD:-}
+      PUBLIC_SMTP_SENDER: ${PUBLIC_SMTP_SENDER:-}
+      PUBLIC_ADMIN_EMAIL: ${PUBLIC_ADMIN_EMAIL:-}
+    volumes:
+      - ./upload:/app/upload:ro
+    expose:
+      - "8102"
+    networks:
+      - titkul_net
+
+  # ---------------------------------------------------------------------------
+  # 5. Website TITKUL Chính (`public_site_react` :3001) — ACTIVE IN PHASE 1
+  # ---------------------------------------------------------------------------
+  public_site_react:
+    build:
+      context: .
+      dockerfile: public_site_react/Dockerfile
+      args:
+        PUBLIC_SITE_URL: ${MAIN_SITE_URL:-https://titkul.vn}
+        PUBLIC_SITE_API_URL: http://public_site_api:8102
+        TITKUL_PRESCHOOL_URL: ${TITKUL_PRESCHOOL_URL:-}
+    image: titkul-public-site-react:local
+    container_name: titkul-site-main
+    restart: unless-stopped
+    depends_on:
+      public_site_api:
+        condition: service_healthy
+    environment:
+      PUBLIC_SITE_URL: ${MAIN_SITE_URL:-https://titkul.vn}
+      PUBLIC_SITE_API_URL: http://public_site_api:8102
+      TITKUL_PRESCHOOL_URL: ${TITKUL_PRESCHOOL_URL:-}
+    expose:
+      - "3001"
+    networks:
+      - titkul_net
+
+  # ---------------------------------------------------------------------------
+  # 6. Nginx Reverse Proxy (Routes `MAIN_DOMAIN` -> Website chính + `/sota/`)
+  # ---------------------------------------------------------------------------
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: titkul-nginx
+    restart: unless-stopped
+    depends_on:
+      sota_api:
+        condition: service_healthy
+      public_site_react:
+        condition: service_healthy
+    environment:
+      MAIN_DOMAIN: ${MAIN_DOMAIN:-titkul.vn}
+    command:
+      - /bin/sh
+      - -c
+      - |
+        envsubst '$${MAIN_DOMAIN}' \
+          < /etc/nginx/titkul-templates/titkul-main.conf.template \
+          > /etc/nginx/conf.d/default.conf \
+        && exec nginx -g 'daemon off;'
+    ports:
+      - "${HTTP_PORT:-80}:80"
+    volumes:
+      - ./deploy/nginx/templates/titkul-main.conf.template:/etc/nginx/titkul-templates/titkul-main.conf.template:ro
+      - ./upload:/var/www/titkul/upload:ro
+    networks:
+      - titkul_net
+
+  # ---------------------------------------------------------------------------
+  # [PHASE 2 — HELD BACK] Website Mầm non (chỉ chạy khi truyền `--profile mamnon`)
+  # ---------------------------------------------------------------------------
+  public_site_mamnon:
+    profiles: ["mamnon", "all-sites"]
+    build:
+      context: .
+      dockerfile: public_site_mamnon/Dockerfile
+      args:
+        PUBLIC_SITE_URL: ${MAMNON_SITE_URL:-http://127.0.0.1:3002}
+        PUBLIC_SITE_API_URL: http://public_site_api:8102
+    image: titkul-public-site-mamnon:local
+    container_name: titkul-site-mamnon
+    restart: unless-stopped
+    depends_on:
+      public_site_api:
+        condition: service_healthy
+    environment:
+      PUBLIC_SITE_URL: ${MAMNON_SITE_URL:-http://127.0.0.1:3002}
+      PUBLIC_SITE_API_URL: http://public_site_api:8102
+    expose:
+      - "3002"
+    networks:
+      - titkul_net
+
+  # ---------------------------------------------------------------------------
+  # [PHASE 2 — HELD BACK] Website Phổ thông (chỉ chạy khi truyền `--profile phothong`)
+  # ---------------------------------------------------------------------------
+  public_site_phothong:
+    profiles: ["phothong", "all-sites"]
+    build:
+      context: .
+      dockerfile: public_site_phothong/Dockerfile
+      args:
+        PUBLIC_SITE_URL: ${PHOTHONG_SITE_URL:-http://127.0.0.1:3003}
+        PUBLIC_SITE_API_URL: http://public_site_api:8102
+    image: titkul-public-site-phothong:local
+    container_name: titkul-site-phothong
+    restart: unless-stopped
+    depends_on:
+      public_site_api:
+        condition: service_healthy
+    environment:
+      PUBLIC_SITE_URL: ${PHOTHONG_SITE_URL:-http://127.0.0.1:3003}
+      PUBLIC_SITE_API_URL: http://public_site_api:8102
+    expose:
+      - "3003"
+    networks:
+      - titkul_net
+
+volumes:
+  mariadb_data:
+  sota_caches:
+  sota_runtime:
+
+networks:
+  titkul_net:
+    driver: bridge

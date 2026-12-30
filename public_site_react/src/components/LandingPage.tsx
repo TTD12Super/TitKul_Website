@@ -80,7 +80,7 @@ function openSchoolLevel(event: MouseEvent<HTMLAnchorElement>) {
   });
 }
 
-function LandingHero() {
+function LandingHero({ preschoolUrl }: { preschoolUrl?: string }) {
   return (
     <section className="tk-home-hero" id="tk-home-hero" aria-labelledby="tk-home-hero-title">
       <div className="tk-home-hero__glow" aria-hidden="true" />
@@ -105,15 +105,17 @@ function LandingHero() {
               <span>Tổng quan</span>
               <span className="tk-home-hero__site-arrow" aria-hidden="true">→</span>
             </a>
-            <a
-              className="tk-home-hero__site-link tk-home-hero__site-link--preschool"
-              href={process.env.TITKUL_PRESCHOOL_URL || "http://127.0.0.1:3002/"}
-              onClick={openSchoolLevel}
-            >
-              <span className="tk-home-hero__site-icon" aria-hidden="true">🌱</span>
-              <span>Mầm non</span>
-              <span className="tk-home-hero__site-arrow" aria-hidden="true">→</span>
-            </a>
+            {preschoolUrl ? (
+              <a
+                className="tk-home-hero__site-link tk-home-hero__site-link--preschool"
+                href={preschoolUrl}
+                onClick={openSchoolLevel}
+              >
+                <span className="tk-home-hero__site-icon" aria-hidden="true">🌱</span>
+                <span>Mầm non</span>
+                <span className="tk-home-hero__site-arrow" aria-hidden="true">→</span>
+              </a>
+            ) : null}
           </nav>
         </div>
         <div className="tk-home-hero__visual">
@@ -188,7 +190,7 @@ function ProductsSection() {
   );
 }
 
-export function LandingPage({ contact }: { contact: PublicSiteConfig | null }) {
+export function LandingPage({ contact, preschoolUrl }: { contact: PublicSiteConfig | null; preschoolUrl?: string }) {
   useEffect(() => {
     const sections = [
       [".tk-ecosystem", "tk-ecosystem--pending", "tk-ecosystem--visible", "[data-eco-reveal]"],
@@ -216,5 +218,5 @@ export function LandingPage({ contact }: { contact: PublicSiteConfig | null }) {
     }
     return () => observers.forEach((observer) => observer.disconnect());
   }, []);
-  return <><LandingHeader /><main><LandingHero /><Ecosystem /><PracticalSection /><ProductsSection /></main><SiteFooter /><PublicContactFloat config={contact} /></>;
+  return <><LandingHeader /><main><LandingHero preschoolUrl={preschoolUrl} /><Ecosystem /><PracticalSection /><ProductsSection /></main><SiteFooter /><PublicContactFloat config={contact} /></>;
 }

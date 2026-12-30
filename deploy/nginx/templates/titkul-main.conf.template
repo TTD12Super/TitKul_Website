@@ -1,0 +1,97 @@
+# =============================================================================
+# Nginx Reverse Proxy — Phase 1: Website TITKUL Chính (`MAIN_DOMAIN`) + Sota Admin
+# (Mầm non & Phổ thông được giữ riêng ở `deploy/nginx/optional-satellite-domains.conf.example`
+#  để bật sau khi chốt tên miền riêng, tránh lỗi Nginx tìm upstream chưa khởi chạy).
+# =============================================================================
+
+map $http_x_forwarded_proto $forwarded_proto {
+    default $http_x_forwarded_proto;
+    ""      $scheme;
+}
+
+server {
+    listen 80 default_server;
+    server_name ${MAIN_DOMAIN} www.${MAIN_DOMAIN} localhost;
+
+    client_max_body_size 30M;
+    proxy_read_timeout 180s;
+    proxy_send_timeout 180s;
+
+    # Phục vụ trực tiếp ảnh công khai từ volume dùng chung `/var/www/titkul/upload`
+    location /upload/news/    { alias /var/www/titkul/upload/news/;    expires 7d; add_header X-Content-Type-Options "nosniff" always; }
+    location /upload/product/ { alias /var/www/titkul/upload/product/; expires 7d; add_header X-Content-Type-Options "nosniff" always; }
+    location /upload/photo/   { alias /var/www/titkul/upload/photo/;   expires 7d; add_header X-Content-Type-Options "nosniff" always; }
+    location /upload/seopage/ { alias /var/www/titkul/upload/seopage/; expires 7d; add_header X-Content-Type-Options "nosniff" always; }
+
+    # API đọc nội dung & biểu mẫu của Website công khai (KHÔNG đẩy sang sota_api!)
+    location /api/public/ {
+        proxy_pass http://public_site_react:3001;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+        proxy_set_header X-Forwarded-Host $host;
+    }
+
+    location /public-media/ {
+        proxy_pass http://public_site_api:8102;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+    }
+
+    # Sota Admin SPA, API Quản trị, Trang chia sẻ QR Zalo (`/s/`) & Media MXH
+    location = /sota {
+        return 307 /sota/;
+    }
+
+    location /sota/ {
+        proxy_pass http://sota_api:8101;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+    }
+
+    location /s/ {
+        proxy_pass http://sota_api:8101;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+    }
+
+    location /social-media/ {
+        proxy_pass http://sota_api:8101;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+    }
+
+    location /api/ {
+        proxy_pass http://sota_api:8101;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+    }
+
+    # Giao diện Website TITKUL chính (`public_site_react`)
+    location / {
+        proxy_pass http://public_site_react:3001;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+        proxy_set_header X-Forwarded-Host $host;
+    }
+}

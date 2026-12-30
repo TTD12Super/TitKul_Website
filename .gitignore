@@ -39,6 +39,7 @@ tools/
 config.local.php
 .env
 .env.*
+!.env.docker.example
 .venv/
 
 # Nếu file này chứa password DB
@@ -56,6 +57,7 @@ assets/dflip/dflip/.git/
 *.sql
 !sota_db.sql
 !sota_api/migrations/*.sql
+!deploy/sql/*.sql
 *.jpg
 *.png
 *.pdf

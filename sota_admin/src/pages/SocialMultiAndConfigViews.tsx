@@ -126,20 +126,31 @@ interface SocialHealthAlert {
   message: string;
 }
 
+interface WorkerHeartbeatInfo {
+  status: "online" | "stale" | "offline";
+  service?: string;
+  queue?: string;
+  worker_id: string | null;
+  pid: number | null;
+  age_seconds: number | null;
+  last_heartbeat_at: string | null;
+}
+
 interface SocialHealthResponse {
   status: "healthy" | "degraded" | "critical";
+  mode?: "single" | "dual";
   checked_at?: string | null;
   db: {
     connected: boolean;
     latency_ms: number;
   };
-  worker: {
-    status: "online" | "stale" | "offline";
-    worker_id: string | null;
-    pid: number | null;
-    age_seconds: number | null;
-    last_heartbeat_at: string | null;
+  worker: WorkerHeartbeatInfo;
+  workers?: {
+    general?: WorkerHeartbeatInfo;
+    tiktok?: WorkerHeartbeatInfo;
+    all?: WorkerHeartbeatInfo;
   };
+  affected_queues?: string[];
   queue: {
     queued_total: number;
     queued_overdue: number;
@@ -218,14 +229,51 @@ function SocialHealthAlertBanner({
                   ? "Cảnh báo hàng đợi xuất bản mạng xã hội"
                   : "Lưu ý trạng thái tiến trình đăng bài"}
               </p>
-              <Badge tone={isCritical ? "red" : "amber"}>
-                Worker:{" "}
-                {workerStatus === "online"
-                  ? "Đang chạy"
-                  : workerStatus === "stale"
-                  ? "Phản hồi chậm"
-                  : "Đang dừng"}
-              </Badge>
+              {health.mode === "dual" && health.workers?.general && health.workers?.tiktok ? (
+                <>
+                  <Badge
+                    tone={
+                      health.workers.general.status === "online"
+                        ? "green"
+                        : health.workers.general.status === "stale"
+                        ? "amber"
+                        : "red"
+                    }
+                  >
+                    FB/Zalo Worker:{" "}
+                    {health.workers.general.status === "online"
+                      ? "Đang chạy"
+                      : health.workers.general.status === "stale"
+                      ? "Phản hồi chậm"
+                      : "Đang dừng"}
+                  </Badge>
+                  <Badge
+                    tone={
+                      health.workers.tiktok.status === "online"
+                        ? "green"
+                        : health.workers.tiktok.status === "stale"
+                        ? "amber"
+                        : "red"
+                    }
+                  >
+                    TikTok Worker:{" "}
+                    {health.workers.tiktok.status === "online"
+                      ? "Đang chạy"
+                      : health.workers.tiktok.status === "stale"
+                      ? "Phản hồi chậm"
+                      : "Đang dừng"}
+                  </Badge>
+                </>
+              ) : (
+                <Badge tone={isCritical ? "red" : "amber"}>
+                  Worker:{" "}
+                  {workerStatus === "online"
+                    ? "Đang chạy"
+                    : workerStatus === "stale"
+                    ? "Phản hồi chậm"
+                    : "Đang dừng"}
+                </Badge>
+              )}
               {queuedTotal > 0 && (
                 <Badge tone="blue">Đang chờ: {queuedTotal}</Badge>
               )}

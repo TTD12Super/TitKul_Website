@@ -16,5 +16,12 @@ export default async function Home() {
   } catch {
     contact = null;
   }
-  return <LandingPage contact={contact} />;
+  const rawPreschoolUrl = process.env.TITKUL_PRESCHOOL_URL;
+  const preschoolUrl =
+    rawPreschoolUrl !== undefined
+      ? rawPreschoolUrl.trim()
+      : process.env.NODE_ENV === "production"
+        ? ""
+        : "http://127.0.0.1:3002/";
+  return <LandingPage contact={contact} preschoolUrl={preschoolUrl} />;
 }

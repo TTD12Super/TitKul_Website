@@ -1,0 +1,26 @@
+# =============================================================================
+# Production Override (Phase 1: Website TITKUL Chính + Hệ thống Sota)
+# Uses Pre-built Images from GitHub Container Registry (GHCR)
+# Run on VPS via CI/CD:
+#   docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml pull
+#   docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml up -d --remove-orphans
+# =============================================================================
+
+services:
+  sota_api:
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/ttd12super/titkul_website}/sota-api:${IMAGE_TAG:-latest}
+    build: !reset null
+
+  social_worker:
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/ttd12super/titkul_website}/sota-api:${IMAGE_TAG:-latest}
+
+  social_worker_tiktok:
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/ttd12super/titkul_website}/sota-api:${IMAGE_TAG:-latest}
+
+  public_site_api:
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/ttd12super/titkul_website}/public-site-api:${IMAGE_TAG:-latest}
+    build: !reset null
+
+  public_site_react:
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/ttd12super/titkul_website}/public-site-react:${IMAGE_TAG:-latest}
+    build: !reset null

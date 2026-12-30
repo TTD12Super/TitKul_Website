@@ -1,0 +1,45 @@
+# =============================================================================
+# Mẫu cấu hình Nginx mở rộng cho Giai đoạn 2 (khi đã có tên miền Mầm non / Phổ thông)
+# Khi bật thêm `--profile mamnon` hoặc `--profile phothong`, chép các khối server
+# tương ứng vào `templates/` và thay tên miền thật của từng website.
+# =============================================================================
+
+# server {
+#     listen 80;
+#     server_name <TEN_MIEN_MAM_NON>;
+#     client_max_body_size 10M;
+#     location /upload/news/    { alias /var/www/titkul/upload/news/;    expires 7d; }
+#     location /upload/product/ { alias /var/www/titkul/upload/product/; expires 7d; }
+#     location /upload/photo/   { alias /var/www/titkul/upload/photo/;   expires 7d; }
+#     location /upload/seopage/ { alias /var/www/titkul/upload/seopage/; expires 7d; }
+#     location ^~ /sota { return 404; }
+#     location / {
+#         proxy_pass http://public_site_mamnon:3002;
+#         proxy_http_version 1.1;
+#         proxy_set_header Host $host;
+#         proxy_set_header X-Real-IP $remote_addr;
+#         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#         proxy_set_header X-Forwarded-Proto $forwarded_proto;
+#         proxy_set_header X-Forwarded-Host $host;
+#     }
+# }
+
+# server {
+#     listen 80;
+#     server_name <TEN_MIEN_PHO_THONG>;
+#     client_max_body_size 10M;
+#     location /upload/news/    { alias /var/www/titkul/upload/news/;    expires 7d; }
+#     location /upload/product/ { alias /var/www/titkul/upload/product/; expires 7d; }
+#     location /upload/photo/   { alias /var/www/titkul/upload/photo/;   expires 7d; }
+#     location /upload/seopage/ { alias /var/www/titkul/upload/seopage/; expires 7d; }
+#     location ^~ /sota { return 404; }
+#     location / {
+#         proxy_pass http://public_site_phothong:3003;
+#         proxy_http_version 1.1;
+#         proxy_set_header Host $host;
+#         proxy_set_header X-Real-IP $remote_addr;
+#         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#         proxy_set_header X-Forwarded-Proto $forwarded_proto;
+#         proxy_set_header X-Forwarded-Host $host;
+#     }
+# }

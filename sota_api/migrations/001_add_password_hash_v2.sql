@@ -3,4 +3,4 @@
 -- generates a new secret and salt at runtime. Users must set a new password via
 -- the email reset flow; the legacy `password` field remains untouched.
 ALTER TABLE `table_user`
-    ADD COLUMN `password_hash_v2` VARCHAR(255) NULL DEFAULT NULL;
+    ADD COLUMN IF NOT EXISTS `password_hash_v2` VARCHAR(255) NULL DEFAULT NULL;

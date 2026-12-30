@@ -84,6 +84,10 @@ from social_ai import (
 )
 from social_share_page import create_social_share_router
 from social_worker import (
+    WORKER_QUEUE_ALL,
+    WORKER_QUEUE_GENERAL,
+    WORKER_QUEUE_TIKTOK,
+    build_job_queue_sql_filter,
     lock_social_post_hierarchy_root,
     read_worker_heartbeat,
     reconcile_social_post_state,
@@ -1220,15 +1224,8 @@ def create_social_publishing_router(
             )
         return row
 
-    @router.get("/api/admin/social/health")
-    def get_social_health(_: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-        now = utc_now()
-        now_epoch = time.time()
-        t_jobs = table_name_fn("social_jobs")
-
-        db_connected = False
-        latency_ms = 0.0
-        queue_stats: dict[str, int] = {
+    def _empty_queue_stats() -> dict[str, int]:
+        return {
             "queued_total": 0,
             "queued_overdue": 0,
             "running_active": 0,
@@ -1237,35 +1234,12 @@ def create_social_publishing_router(
             "dead_letter_total": 0,
         }
 
-        t0 = time.perf_counter()
-        try:
-            overdue_cutoff = now - timedelta(seconds=90)
-            failed_24h_cutoff = now - timedelta(hours=24)
-            with connection_factory() as conn, conn.cursor() as cur:
-                cur.execute("SELECT 1 AS ok")
-                cur.fetchone()
-                t_ping = time.perf_counter()
-                latency_ms = round(max(0.0, (t_ping - t0) * 1000.0), 2)
-                db_connected = True
-                cur.execute(
-                    f"SELECT "
-                    f"COALESCE(SUM(CASE WHEN `state` = 'queued' THEN 1 ELSE 0 END), 0) AS queued_total, "
-                    f"COALESCE(SUM(CASE WHEN `state` = 'queued' AND `available_at` <= %s THEN 1 ELSE 0 END), 0) AS queued_overdue, "
-                    f"COALESCE(SUM(CASE WHEN `state` = 'running' AND (`lease_until` IS NULL OR `lease_until` >= %s) THEN 1 ELSE 0 END), 0) AS running_active, "
-                    f"COALESCE(SUM(CASE WHEN `state` = 'running' AND `lease_until` < %s THEN 1 ELSE 0 END), 0) AS running_lease_expired, "
-                    f"COALESCE(SUM(CASE WHEN `state` IN ('failed', 'dead_letter') AND `updated_at` >= %s THEN 1 ELSE 0 END), 0) AS failed_24h, "
-                    f"COALESCE(SUM(CASE WHEN `state` = 'dead_letter' THEN 1 ELSE 0 END), 0) AS dead_letter_total "
-                    f"FROM `{t_jobs}`",
-                    (overdue_cutoff, now, now, failed_24h_cutoff),
-                )
-                q_row = cur.fetchone() or {}
-                for k in queue_stats:
-                    queue_stats[k] = max(0, int(q_row.get(k) or 0))
-        except Exception:
-            latency_ms = round(max(0.0, (time.perf_counter() - t0) * 1000.0), 2)
-            db_connected = False
-
-        hb = read_worker_heartbeat(resolve_worker_heartbeat_path())
+    def _evaluate_worker_heartbeat(
+        hb: dict[str, Any] | None,
+        *,
+        now_epoch: float,
+        default_queue: str,
+    ) -> dict[str, Any]:
         worker_status = "offline"
         worker_id_out: str | None = None
         worker_pid_out: int | None = None
@@ -1276,8 +1250,12 @@ def create_social_publishing_router(
         hb_lease: int | None = None
         jobs_proc_total: int | None = None
         jobs_fail_total: int | None = None
+        hb_queue = default_queue
 
         if isinstance(hb, dict):
+            raw_q = str(hb.get("queue") or "").strip().lower()
+            if raw_q in {WORKER_QUEUE_ALL, WORKER_QUEUE_GENERAL, WORKER_QUEUE_TIKTOK}:
+                hb_queue = raw_q
             raw_wid = hb.get("worker_id")
             if isinstance(raw_wid, str) and raw_wid.strip():
                 worker_id_out = redact_sensitive_text(raw_wid.strip(), 128)
@@ -1330,7 +1308,113 @@ def create_social_publishing_router(
             else:
                 worker_status = "offline"
 
-        alerts: list[dict[str, str]] = []
+        return {
+            "status": worker_status,
+            "queue": hb_queue,
+            "worker_id": worker_id_out,
+            "pid": worker_pid_out,
+            "age_seconds": age_seconds,
+            "last_heartbeat_at": last_hb_at,
+            "started_at": started_at_out,
+            "interval_seconds": hb_interval,
+            "lease_seconds": hb_lease,
+            "jobs_processed_total": jobs_proc_total,
+            "jobs_failed_total": jobs_fail_total,
+        }
+
+    def _detect_dual_worker_mode() -> tuple[bool, Path, Path]:
+        mode_raw = os.getenv("SOCIAL_WORKER_MODE", "").strip().lower()
+        gen_env = os.getenv("SOCIAL_WORKER_GENERAL_HEARTBEAT_PATH", "").strip()
+        tk_env = os.getenv("SOCIAL_WORKER_TIKTOK_HEARTBEAT_PATH", "").strip()
+        single_env = os.getenv("SOCIAL_WORKER_HEARTBEAT_PATH", "").strip()
+
+        gen_path = Path(gen_env) if gen_env else resolve_worker_heartbeat_path(queue=WORKER_QUEUE_GENERAL)
+        tk_path = Path(tk_env) if tk_env else resolve_worker_heartbeat_path(queue=WORKER_QUEUE_TIKTOK)
+
+        if mode_raw in {"single", "all", "legacy"}:
+            return False, gen_path, tk_path
+        if mode_raw in {"split", "dual", "two", "multi"} or bool(gen_env) or bool(tk_env):
+            return True, gen_path, tk_path
+        if single_env:
+            return False, gen_path, tk_path
+        if gen_path.is_file() or tk_path.is_file():
+            return True, gen_path, tk_path
+        return False, gen_path, tk_path
+
+    @router.get("/api/admin/social/health")
+    def get_social_health(_: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        now = utc_now()
+        now_epoch = time.time()
+        t_jobs = table_name_fn("social_jobs")
+        t_targets = table_name_fn("social_post_targets")
+        t_accounts = table_name_fn("social_accounts")
+
+        dual_mode, general_hb_path, tiktok_hb_path = _detect_dual_worker_mode()
+
+        db_connected = False
+        latency_ms = 0.0
+        queue_stats = _empty_queue_stats()
+        per_queue_stats: dict[str, dict[str, int]] = {
+            WORKER_QUEUE_GENERAL: _empty_queue_stats(),
+            WORKER_QUEUE_TIKTOK: _empty_queue_stats(),
+        }
+
+        t0 = time.perf_counter()
+        try:
+            overdue_cutoff = now - timedelta(seconds=90)
+            failed_24h_cutoff = now - timedelta(hours=24)
+            with connection_factory() as conn, conn.cursor() as cur:
+                cur.execute("SELECT 1 AS ok")
+                cur.fetchone()
+                t_ping = time.perf_counter()
+                latency_ms = round(max(0.0, (t_ping - t0) * 1000.0), 2)
+                db_connected = True
+                cur.execute(
+                    f"SELECT "
+                    f"COALESCE(SUM(CASE WHEN `state` = 'queued' THEN 1 ELSE 0 END), 0) AS queued_total, "
+                    f"COALESCE(SUM(CASE WHEN `state` = 'queued' AND `available_at` <= %s THEN 1 ELSE 0 END), 0) AS queued_overdue, "
+                    f"COALESCE(SUM(CASE WHEN `state` = 'running' AND (`lease_until` IS NULL OR `lease_until` >= %s) THEN 1 ELSE 0 END), 0) AS running_active, "
+                    f"COALESCE(SUM(CASE WHEN `state` = 'running' AND `lease_until` < %s THEN 1 ELSE 0 END), 0) AS running_lease_expired, "
+                    f"COALESCE(SUM(CASE WHEN `state` IN ('failed', 'dead_letter') AND `updated_at` >= %s THEN 1 ELSE 0 END), 0) AS failed_24h, "
+                    f"COALESCE(SUM(CASE WHEN `state` = 'dead_letter' THEN 1 ELSE 0 END), 0) AS dead_letter_total "
+                    f"FROM `{t_jobs}`",
+                    (overdue_cutoff, now, now, failed_24h_cutoff),
+                )
+                q_row = cur.fetchone() or {}
+                for k in queue_stats:
+                    queue_stats[k] = max(0, int(q_row.get(k) or 0))
+
+                if dual_mode:
+                    tiktok_pred = build_job_queue_sql_filter(
+                        WORKER_QUEUE_TIKTOK,
+                        target_alias="t",
+                        account_alias="a",
+                    )
+                    cur.execute(
+                        f"SELECT "
+                        f"CASE WHEN {tiktok_pred} THEN 'tiktok' ELSE 'general' END AS queue_bucket, "
+                        f"COALESCE(SUM(CASE WHEN j.`state` = 'queued' THEN 1 ELSE 0 END), 0) AS queued_total, "
+                        f"COALESCE(SUM(CASE WHEN j.`state` = 'queued' AND j.`available_at` <= %s THEN 1 ELSE 0 END), 0) AS queued_overdue, "
+                        f"COALESCE(SUM(CASE WHEN j.`state` = 'running' AND (j.`lease_until` IS NULL OR j.`lease_until` >= %s) THEN 1 ELSE 0 END), 0) AS running_active, "
+                        f"COALESCE(SUM(CASE WHEN j.`state` = 'running' AND j.`lease_until` < %s THEN 1 ELSE 0 END), 0) AS running_lease_expired, "
+                        f"COALESCE(SUM(CASE WHEN j.`state` IN ('failed', 'dead_letter') AND j.`updated_at` >= %s THEN 1 ELSE 0 END), 0) AS failed_24h, "
+                        f"COALESCE(SUM(CASE WHEN j.`state` = 'dead_letter' THEN 1 ELSE 0 END), 0) AS dead_letter_total "
+                        f"FROM `{t_jobs}` j "
+                        f"LEFT JOIN `{t_targets}` t ON t.id = j.target_id "
+                        f"LEFT JOIN `{t_accounts}` a ON a.id = COALESCE(t.social_account_id, j.account_id) "
+                        f"GROUP BY queue_bucket",
+                        (overdue_cutoff, now, now, failed_24h_cutoff),
+                    )
+                    for b_row in cur.fetchall() or []:
+                        b_name = str(b_row.get("queue_bucket") or "").strip().lower()
+                        if b_name in per_queue_stats:
+                            for k in per_queue_stats[b_name]:
+                                per_queue_stats[b_name][k] = max(0, int(b_row.get(k) or 0))
+        except Exception:
+            latency_ms = round(max(0.0, (time.perf_counter() - t0) * 1000.0), 2)
+            db_connected = False
+
+        alerts: list[dict[str, Any]] = []
         if not db_connected:
             alerts.append(
                 {
@@ -1340,50 +1424,199 @@ def create_social_publishing_router(
                 }
             )
 
-        pending_backlog = queue_stats["queued_total"] + queue_stats["running_lease_expired"]
-        if worker_status == "offline":
-            if pending_backlog > 0:
-                alerts.append(
-                    {
-                        "severity": "critical",
-                        "code": "worker_offline_with_queued_jobs",
-                        "message": (
-                            f"Tiến trình nền social_worker đang dừng (offline) trong khi có "
-                            f"{pending_backlog} tác vụ đang chờ xử lý trong hàng đợi."
-                        ),
-                    }
-                )
-            else:
-                alerts.append(
-                    {
-                        "severity": "warning",
-                        "code": "worker_offline",
-                        "message": (
-                            "Tiến trình nền social_worker chưa hoạt động; các bài đăng tự động và hẹn giờ sẽ "
-                            "chưa thể xuất bản cho đến khi worker chạy."
-                        ),
-                    }
-                )
-        elif worker_status == "stale":
-            stale_age_txt = f"{int(round(age_seconds))} giây" if age_seconds is not None else "quá ngưỡng cho phép"
-            alerts.append(
-                {
-                    "severity": "critical" if pending_backlog > 0 else "warning",
-                    "code": "worker_heartbeat_stale",
-                    "message": (
-                        f"Tiến trình nền social_worker không cập nhật nhịp tim trong {stale_age_txt} qua "
-                        "(có thể bị treo hoặc quá tải)."
-                    ),
-                }
+        affected_queues: list[str] = []
+        workers_out: dict[str, dict[str, Any]] = {}
+
+        if dual_mode:
+            gen_hb_raw = read_worker_heartbeat(general_hb_path)
+            if gen_hb_raw is None:
+                # Backward-compatible fallback if general worker wrote to legacy path with queue='general'
+                legacy_hb = read_worker_heartbeat(resolve_worker_heartbeat_path(queue=WORKER_QUEUE_ALL))
+                if isinstance(legacy_hb, dict) and str(legacy_hb.get("queue") or "").strip().lower() == WORKER_QUEUE_GENERAL:
+                    gen_hb_raw = legacy_hb
+            tk_hb_raw = read_worker_heartbeat(tiktok_hb_path)
+
+            gen_info = _evaluate_worker_heartbeat(gen_hb_raw, now_epoch=now_epoch, default_queue=WORKER_QUEUE_GENERAL)
+            tk_info = _evaluate_worker_heartbeat(tk_hb_raw, now_epoch=now_epoch, default_queue=WORKER_QUEUE_TIKTOK)
+            gen_info["service"] = "social_worker"
+            tk_info["service"] = "social_worker_tiktok"
+            workers_out = {
+                WORKER_QUEUE_GENERAL: gen_info,
+                WORKER_QUEUE_TIKTOK: tk_info,
+            }
+
+            worker_Specs = (
+                (
+                    WORKER_QUEUE_GENERAL,
+                    "social_worker",
+                    "Facebook/Zalo & tác vụ chung (general)",
+                    gen_info,
+                    per_queue_stats[WORKER_QUEUE_GENERAL],
+                ),
+                (
+                    WORKER_QUEUE_TIKTOK,
+                    "social_worker_tiktok",
+                    "TikTok (tiktok)",
+                    tk_info,
+                    per_queue_stats[WORKER_QUEUE_TIKTOK],
+                ),
             )
 
+            for q_key, svc_name, q_label, w_info, q_bucket in worker_Specs:
+                w_st = w_info["status"]
+                q_backlog = q_bucket["queued_total"] + q_bucket["running_lease_expired"]
+                if w_st != "online":
+                    affected_queues.append(q_key)
+                if w_st == "offline":
+                    if q_backlog > 0:
+                        alerts.append(
+                            {
+                                "severity": "critical",
+                                "code": f"worker_{q_key}_offline_with_queued_jobs",
+                                "worker": svc_name,
+                                "queue": q_key,
+                                "message": (
+                                    f"Tiến trình {svc_name} đang dừng (offline), hàng đợi {q_label} bị ảnh hưởng "
+                                    f"với {q_backlog} tác vụ đang chờ xử lý."
+                                ),
+                            }
+                        )
+                    else:
+                        alerts.append(
+                            {
+                                "severity": "warning",
+                                "code": f"worker_{q_key}_offline",
+                                "worker": svc_name,
+                                "queue": q_key,
+                                "message": (
+                                    f"Tiến trình {svc_name} chưa hoạt động; hàng đợi {q_label} tạm thời chưa thể xử lý tác vụ mới."
+                                ),
+                            }
+                        )
+                elif w_st == "stale":
+                    w_age = w_info["age_seconds"]
+                    stale_age_txt = f"{int(round(w_age))} giây" if w_age is not None else "quá ngưỡng cho phép"
+                    alerts.append(
+                        {
+                            "severity": "critical" if q_backlog > 0 else "warning",
+                            "code": f"worker_{q_key}_heartbeat_stale",
+                            "worker": svc_name,
+                            "queue": q_key,
+                            "message": (
+                                f"Tiến trình {svc_name} mất heartbeat trong {stale_age_txt} qua "
+                                f"(hàng đợi {q_label} bị ảnh hưởng)."
+                            ),
+                        }
+                    )
+
+            # Aggregate summary `worker` block for backward-compatible UI consumers
+            statuses = {gen_info["status"], tk_info["status"]}
+            if statuses == {"online"}:
+                agg_worker_status = "online"
+            elif statuses == {"offline"}:
+                agg_worker_status = "offline"
+            else:
+                agg_worker_status = "stale"
+
+            ages = [w["age_seconds"] for w in (gen_info, tk_info) if w["age_seconds"] is not None]
+            hbs = [w["last_heartbeat_at"] for w in (gen_info, tk_info) if w["last_heartbeat_at"]]
+            procs = [w["jobs_processed_total"] for w in (gen_info, tk_info) if w["jobs_processed_total"] is not None]
+            fails = [w["jobs_failed_total"] for w in (gen_info, tk_info) if w["jobs_failed_total"] is not None]
+            w_ids = [w["worker_id"] for w in (gen_info, tk_info) if w["worker_id"]]
+
+            primary_worker_block = {
+                "status": agg_worker_status,
+                "mode": "dual",
+                "worker_id": ", ".join(w_ids)[:128] if w_ids else None,
+                "pid": gen_info["pid"] or tk_info["pid"],
+                "age_seconds": max(ages) if ages else None,
+                "last_heartbeat_at": max(hbs) if hbs else None,
+                "started_at": gen_info["started_at"] or tk_info["started_at"],
+                "interval_seconds": gen_info["interval_seconds"] or tk_info["interval_seconds"],
+                "lease_seconds": gen_info["lease_seconds"] or tk_info["lease_seconds"],
+                "jobs_processed_total": sum(procs) if procs else None,
+                "jobs_failed_total": sum(fails) if fails else None,
+            }
+            any_worker_unhealthy = bool(affected_queues)
+        else:
+            hb = read_worker_heartbeat(resolve_worker_heartbeat_path(queue=WORKER_QUEUE_ALL))
+            single_info = _evaluate_worker_heartbeat(hb, now_epoch=now_epoch, default_queue=WORKER_QUEUE_ALL)
+            worker_status = single_info["status"]
+            age_seconds = single_info["age_seconds"]
+            pending_backlog = queue_stats["queued_total"] + queue_stats["running_lease_expired"]
+            if worker_status != "online":
+                affected_queues.append(WORKER_QUEUE_ALL)
+            if worker_status == "offline":
+                if pending_backlog > 0:
+                    alerts.append(
+                        {
+                            "severity": "critical",
+                            "code": "worker_offline_with_queued_jobs",
+                            "message": (
+                                f"Tiến trình nền social_worker đang dừng (offline) trong khi có "
+                                f"{pending_backlog} tác vụ đang chờ xử lý trong hàng đợi."
+                            ),
+                        }
+                    )
+                else:
+                    alerts.append(
+                        {
+                            "severity": "warning",
+                            "code": "worker_offline",
+                            "message": (
+                                "Tiến trình nền social_worker chưa hoạt động; các bài đăng tự động và hẹn giờ sẽ "
+                                "chưa thể xuất bản cho đến khi worker chạy."
+                            ),
+                        }
+                    )
+            elif worker_status == "stale":
+                stale_age_txt = f"{int(round(age_seconds))} giây" if age_seconds is not None else "quá ngưỡng cho phép"
+                alerts.append(
+                    {
+                        "severity": "critical" if pending_backlog > 0 else "warning",
+                        "code": "worker_heartbeat_stale",
+                        "message": (
+                            f"Tiến trình nền social_worker không cập nhật nhịp tim trong {stale_age_txt} qua "
+                            "(có thể bị treo hoặc quá tải)."
+                        ),
+                    }
+                )
+            primary_worker_block = {
+                "status": single_info["status"],
+                "worker_id": single_info["worker_id"],
+                "pid": single_info["pid"],
+                "age_seconds": single_info["age_seconds"],
+                "last_heartbeat_at": single_info["last_heartbeat_at"],
+                "started_at": single_info["started_at"],
+                "interval_seconds": single_info["interval_seconds"],
+                "lease_seconds": single_info["lease_seconds"],
+                "jobs_processed_total": single_info["jobs_processed_total"],
+                "jobs_failed_total": single_info["jobs_failed_total"],
+            }
+            workers_out = {
+                WORKER_QUEUE_ALL: {
+                    **single_info,
+                    "service": "social_worker",
+                }
+            }
+            any_worker_unhealthy = worker_status != "online"
+
         if queue_stats["queued_overdue"] > 0:
+            if dual_mode:
+                overdue_parts: list[str] = []
+                if per_queue_stats[WORKER_QUEUE_GENERAL]["queued_overdue"] > 0:
+                    overdue_parts.append(f"general: {per_queue_stats[WORKER_QUEUE_GENERAL]['queued_overdue']}")
+                if per_queue_stats[WORKER_QUEUE_TIKTOK]["queued_overdue"] > 0:
+                    overdue_parts.append(f"tiktok: {per_queue_stats[WORKER_QUEUE_TIKTOK]['queued_overdue']}")
+                detail_suffix = f" ({', '.join(overdue_parts)})" if overdue_parts else ""
+            else:
+                detail_suffix = ""
             alerts.append(
                 {
-                    "severity": "critical" if (worker_status != "online" or queue_stats["queued_overdue"] >= 3) else "warning",
+                    "severity": "critical" if (any_worker_unhealthy or queue_stats["queued_overdue"] >= 3) else "warning",
                     "code": "queue_overdue_jobs",
                     "message": (
-                        f"Có {queue_stats['queued_overdue']} tác vụ xuất bản đã quá hạn chờ trên 90 giây chưa được xử lý."
+                        f"Có {queue_stats['queued_overdue']} tác vụ xuất bản đã quá hạn chờ trên 90 giây chưa được xử lý{detail_suffix}."
                     ),
                 }
             )
@@ -1428,28 +1661,23 @@ def create_social_publishing_router(
         else:
             overall_status = "healthy"
 
-        return {
+        resp_payload: dict[str, Any] = {
             "status": overall_status,
+            "mode": "dual" if dual_mode else "single",
             "checked_at": format_utc_iso8601(now),
             "db": {
                 "connected": db_connected,
                 "latency_ms": latency_ms,
             },
-            "worker": {
-                "status": worker_status,
-                "worker_id": worker_id_out,
-                "pid": worker_pid_out,
-                "age_seconds": age_seconds,
-                "last_heartbeat_at": last_hb_at,
-                "started_at": started_at_out,
-                "interval_seconds": hb_interval,
-                "lease_seconds": hb_lease,
-                "jobs_processed_total": jobs_proc_total,
-                "jobs_failed_total": jobs_fail_total,
-            },
+            "worker": primary_worker_block,
+            "workers": workers_out,
+            "affected_queues": affected_queues,
             "queue": queue_stats,
             "alerts": alerts,
         }
+        if dual_mode:
+            resp_payload["queues"] = per_queue_stats
+        return resp_payload
 
     @router.get("/api/admin/social/capabilities")
     def get_social_capabilities(_: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:

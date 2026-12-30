@@ -76,6 +76,49 @@ REACTIVE_REFRESH_CODES = frozenset({
 })
 
 DEFAULT_WORKER_HEARTBEAT_PATH = Path(__file__).with_name(".runtime") / "social-worker-heartbeat.json"
+DEFAULT_GENERAL_WORKER_HEARTBEAT_PATH = (
+    Path(__file__).with_name(".runtime") / "social-worker-general-heartbeat.json"
+)
+DEFAULT_TIKTOK_WORKER_HEARTBEAT_PATH = (
+    Path(__file__).with_name(".runtime") / "social-worker-tiktok-heartbeat.json"
+)
+
+WORKER_QUEUE_ALL = "all"
+WORKER_QUEUE_GENERAL = "general"
+WORKER_QUEUE_TIKTOK = "tiktok"
+VALID_WORKER_QUEUES = (WORKER_QUEUE_ALL, WORKER_QUEUE_GENERAL, WORKER_QUEUE_TIKTOK)
+
+
+def normalize_worker_queue(raw_queue: str | None) -> str:
+    val = str(raw_queue or WORKER_QUEUE_ALL).strip().lower()
+    if val not in VALID_WORKER_QUEUES:
+        raise ValueError(f"Unsupported worker queue {raw_queue!r}; expected one of {VALID_WORKER_QUEUES}.")
+    return val
+
+
+def build_job_queue_sql_filter(
+    queue: str,
+    *,
+    target_alias: str = "t",
+    account_alias: str = "a",
+) -> str:
+    """
+    Build the SQL predicate filtering `social_jobs` by actual destination platform
+    (`COALESCE(t.platform, a.platform)` via LEFT JOINs on `social_post_targets` and
+    `social_accounts`) BEFORE `ORDER BY` and `LIMIT`:
+      - `tiktok`: strictly jobs whose target (or fallback account when target_id is NULL/missing)
+        belongs to `'tiktok'`.
+      - `general`: all non-TikTok platforms (`facebook_page`, `zalo_oa`, `zalo_personal`, etc.)
+        PLUS platform-unaffiliated / targetless / orphaned-target jobs (`IS NULL`).
+      - `all`: no platform restriction (single-worker backward-compatible mode).
+    """
+    norm_q = normalize_worker_queue(queue)
+    eff_plat = f"COALESCE({target_alias}.`platform`, {account_alias}.`platform`)"
+    if norm_q == WORKER_QUEUE_TIKTOK:
+        return f"({eff_plat} = 'tiktok')"
+    if norm_q == WORKER_QUEUE_GENERAL:
+        return f"({eff_plat} IS NULL OR {eff_plat} <> 'tiktok')"
+    return ""
 
 
 class JobLeaseLostError(Exception):
@@ -171,12 +214,23 @@ def lock_social_post_hierarchy_root(
             pass
 
 
-def resolve_worker_heartbeat_path(explicit_path: Path | str | None = None) -> Path:
-    if explicit_path is not None:
+def resolve_worker_heartbeat_path(
+    explicit_path: Path | str | None = None,
+    *,
+    queue: str = WORKER_QUEUE_ALL,
+) -> Path:
+    if explicit_path is not None and str(explicit_path).strip():
         return Path(explicit_path)
+    norm_q = normalize_worker_queue(queue)
     env_override = os.getenv("SOCIAL_WORKER_HEARTBEAT_PATH", "").strip()
     if env_override:
         return Path(env_override)
+    if norm_q == WORKER_QUEUE_TIKTOK:
+        tk_env = os.getenv("SOCIAL_WORKER_TIKTOK_HEARTBEAT_PATH", "").strip()
+        return Path(tk_env) if tk_env else DEFAULT_TIKTOK_WORKER_HEARTBEAT_PATH
+    if norm_q == WORKER_QUEUE_GENERAL:
+        gen_env = os.getenv("SOCIAL_WORKER_GENERAL_HEARTBEAT_PATH", "").strip()
+        return Path(gen_env) if gen_env else DEFAULT_GENERAL_WORKER_HEARTBEAT_PATH
     return DEFAULT_WORKER_HEARTBEAT_PATH
 
 
@@ -189,6 +243,7 @@ def write_worker_heartbeat(
     lease_seconds: int,
     jobs_processed_total: int,
     jobs_failed_total: int,
+    queue: str = WORKER_QUEUE_ALL,
     pid: int | None = None,
     now: datetime | None = None,
     now_epoch: float | None = None,
@@ -197,7 +252,8 @@ def write_worker_heartbeat(
     """
     Atomically write worker health heartbeat JSON with `0o600` permissions and zero secrets.
     """
-    target = resolve_worker_heartbeat_path(heartbeat_path)
+    norm_q = normalize_worker_queue(queue)
+    target = resolve_worker_heartbeat_path(heartbeat_path, queue=norm_q)
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     ts = now or utc_now()
     if now_epoch is not None:
@@ -211,6 +267,7 @@ def write_worker_heartbeat(
     clean_status = "running" if str(status).strip().lower() == "running" else "stopped"
     payload = {
         "status": clean_status,
+        "queue": norm_q,
         "worker_id": redact_sensitive_text(str(worker_id or ""), 128),
         "pid": int(pid if pid is not None else os.getpid()),
         "started_at": format_utc_iso8601(started_at) or format_utc_iso8601(ts),
@@ -416,6 +473,8 @@ class SocialWorker:
         audit_log_fn: Callable[..., None],
         allowed_media_buckets: frozenset[str],
         worker_id: str | None = None,
+        queue: str = WORKER_QUEUE_ALL,
+        heartbeat_path: Path | str | None = None,
         lease_seconds: int = 90,
         poll_initial_delay_seconds: int = 10,
         lease_heartbeat_interval: float | None = None,
@@ -427,7 +486,14 @@ class SocialWorker:
         self._upload_root = upload_root_fn
         self._audit_log = audit_log_fn
         self._allowed_buckets = allowed_media_buckets
-        self.worker_id = (worker_id or f"{socket.gethostname()}:{os.getpid()}:{secrets.token_hex(4)}")[:128]
+        self.queue = normalize_worker_queue(queue)
+        self._heartbeat_path = Path(heartbeat_path) if heartbeat_path is not None and str(heartbeat_path).strip() else None
+        default_wid = (
+            f"{socket.gethostname()}:{os.getpid()}:{secrets.token_hex(4)}"
+            if self.queue == WORKER_QUEUE_ALL
+            else f"{socket.gethostname()}:{self.queue}:{os.getpid()}:{secrets.token_hex(4)}"
+        )
+        self.worker_id = (worker_id or default_wid)[:128]
         self.lease_seconds = max(15, int(lease_seconds))
         self.poll_initial_delay_seconds = max(1, int(poll_initial_delay_seconds))
         self._lease_heartbeat_interval = lease_heartbeat_interval
@@ -435,6 +501,13 @@ class SocialWorker:
         self.started_at = utc_now()
         self.jobs_processed_total = 0
         self.jobs_failed_total = 0
+
+    def should_capture_activity_snapshots(self) -> bool:
+        """
+        Ensure only ONE worker runs periodic engagement metric snapshots when split into
+        two workers (`general` + `tiktok`), while keeping single-worker (`all`) behavior intact.
+        """
+        return self.queue in (WORKER_QUEUE_ALL, WORKER_QUEUE_GENERAL)
 
     def write_heartbeat(
         self,
@@ -445,6 +518,7 @@ class SocialWorker:
         now: datetime | None = None,
         now_epoch: float | None = None,
     ) -> Path:
+        eff_hb_path = heartbeat_path if heartbeat_path is not None else self._heartbeat_path
         return write_worker_heartbeat(
             status=status,
             worker_id=self.worker_id,
@@ -453,40 +527,70 @@ class SocialWorker:
             lease_seconds=int(self.lease_seconds),
             jobs_processed_total=self.jobs_processed_total,
             jobs_failed_total=self.jobs_failed_total,
+            queue=self.queue,
             now=now,
             now_epoch=now_epoch,
-            heartbeat_path=heartbeat_path,
+            heartbeat_path=eff_hb_path,
         )
 
     def claim_next_job(self, *, now: datetime | None = None, scan_limit: int = 10) -> dict[str, Any] | None:
         ts = now or utc_now()
         lease_until = ts + timedelta(seconds=self.lease_seconds)
         t_jobs = self._table_name("social_jobs")
+        t_targets = self._table_name("social_post_targets")
+        t_accounts = self._table_name("social_accounts")
+        queue_sql_pred = build_job_queue_sql_filter(self.queue, target_alias="t", account_alias="a")
 
         with self._connection_factory() as conn:
             def _claim_tx() -> dict[str, Any] | None:
                 with conn.cursor() as cur:
-                    cur.execute(
-                        f"SELECT id FROM `{t_jobs}` "
-                        "WHERE (`state`='queued' AND `available_at` <= %s) "
-                        "   OR (`state`='running' AND `lease_until` < %s) "
-                        "ORDER BY `available_at` ASC, `id` ASC LIMIT %s",
-                        (ts, ts, max(1, int(scan_limit))),
-                    )
+                    if self.queue == WORKER_QUEUE_ALL:
+                        cur.execute(
+                            f"SELECT id FROM `{t_jobs}` "
+                            "WHERE (`state`='queued' AND `available_at` <= %s) "
+                            "   OR (`state`='running' AND `lease_until` < %s) "
+                            "ORDER BY `available_at` ASC, `id` ASC LIMIT %s",
+                            (ts, ts, max(1, int(scan_limit))),
+                        )
+                    else:
+                        cur.execute(
+                            f"SELECT j.id FROM `{t_jobs}` j "
+                            f"LEFT JOIN `{t_targets}` t ON t.id = j.target_id "
+                            f"LEFT JOIN `{t_accounts}` a ON a.id = COALESCE(t.social_account_id, j.account_id) "
+                            "WHERE ("
+                            "  (j.`state`='queued' AND j.`available_at` <= %s) "
+                            "  OR (j.`state`='running' AND j.`lease_until` < %s)"
+                            f") AND {queue_sql_pred} "
+                            "ORDER BY j.`available_at` ASC, j.`id` ASC LIMIT %s",
+                            (ts, ts, max(1, int(scan_limit))),
+                        )
                     candidates = [int(r["id"]) for r in cur.fetchall()]
                 conn.commit()
 
                 for job_id in candidates:
                     with conn.cursor() as cur:
-                        cur.execute(
-                            f"UPDATE `{t_jobs}` SET "
-                            "`state`='running', `locked_by`=%s, `lease_until`=%s, `updated_at`=%s "
-                            "WHERE id=%s AND ("
-                            "  (`state`='queued' AND `available_at` <= %s) "
-                            "  OR (`state`='running' AND `lease_until` < %s)"
-                            ")",
-                            (self.worker_id, lease_until, ts, job_id, ts, ts),
-                        )
+                        if self.queue == WORKER_QUEUE_ALL:
+                            cur.execute(
+                                f"UPDATE `{t_jobs}` SET "
+                                "`state`='running', `locked_by`=%s, `lease_until`=%s, `updated_at`=%s "
+                                "WHERE id=%s AND ("
+                                "  (`state`='queued' AND `available_at` <= %s) "
+                                "  OR (`state`='running' AND `lease_until` < %s)"
+                                ")",
+                                (self.worker_id, lease_until, ts, job_id, ts, ts),
+                            )
+                        else:
+                            cur.execute(
+                                f"UPDATE `{t_jobs}` j "
+                                f"LEFT JOIN `{t_targets}` t ON t.id = j.target_id "
+                                f"LEFT JOIN `{t_accounts}` a ON a.id = COALESCE(t.social_account_id, j.account_id) "
+                                "SET j.`state`='running', j.`locked_by`=%s, j.`lease_until`=%s, j.`updated_at`=%s "
+                                "WHERE j.id=%s AND ("
+                                "  (j.`state`='queued' AND j.`available_at` <= %s) "
+                                "  OR (j.`state`='running' AND j.`lease_until` < %s)"
+                                f") AND {queue_sql_pred}",
+                                (self.worker_id, lease_until, ts, job_id, ts, ts),
+                            )
                         claimed = int(cur.rowcount or 0) == 1
                     conn.commit()
                     if claimed:
@@ -2159,6 +2263,8 @@ class SocialWorker:
 def build_default_worker(
     *,
     worker_id: str | None = None,
+    queue: str = WORKER_QUEUE_ALL,
+    heartbeat_path: Path | str | None = None,
     lease_seconds: int = 90,
     poll_initial_delay_seconds: int = 10,
 ) -> SocialWorker:
@@ -2173,34 +2279,68 @@ def build_default_worker(
         audit_log_fn=write_social_audit_log,
         allowed_media_buckets=SOCIAL_ALLOWED_MEDIA_BUCKETS,
         worker_id=worker_id,
+        queue=queue,
+        heartbeat_path=heartbeat_path,
         lease_seconds=lease_seconds,
         poll_initial_delay_seconds=poll_initial_delay_seconds,
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_cli_parser() -> argparse.ArgumentParser:
+    env_default_queue = os.getenv("SOCIAL_WORKER_QUEUE", WORKER_QUEUE_ALL).strip().lower() or WORKER_QUEUE_ALL
+    if env_default_queue not in VALID_WORKER_QUEUES:
+        env_default_queue = WORKER_QUEUE_ALL
     parser = argparse.ArgumentParser(description="TITKUL Sota Social Publishing MySQL Lease Worker")
+    parser.add_argument(
+        "--queue",
+        choices=VALID_WORKER_QUEUES,
+        default=env_default_queue,
+        help="Queue partition to process: 'tiktok' (TikTok jobs only), 'general' (other platforms + shared/targetless jobs), or 'all' (single-worker mode, default).",
+    )
+    parser.add_argument(
+        "--heartbeat-path",
+        type=str,
+        default=None,
+        help="Optional path to worker heartbeat JSON file (defaults to SOCIAL_WORKER_HEARTBEAT_PATH or queue-specific .runtime file).",
+    )
     parser.add_argument("--once", action="store_true", help="Claim and process due jobs once, then exit.")
     parser.add_argument("--interval", type=float, default=5.0, help="Poll interval in seconds in daemon mode.")
     parser.add_argument("--batch-size", type=int, default=10, help="Max jobs processed per poll cycle.")
     parser.add_argument("--lease-seconds", type=int, default=90, help="Job lease timeout in seconds.")
     parser.add_argument("--worker-id", type=str, default=None, help="Optional worker identifier.")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_cli_parser()
     args = parser.parse_args(argv)
 
     worker = build_default_worker(
         worker_id=args.worker_id,
+        queue=args.queue,
+        heartbeat_path=args.heartbeat_path,
         lease_seconds=max(15, args.lease_seconds),
     )
 
     sleep_interval = max(1.0, float(args.interval))
     if args.once:
         outcomes = worker.run_once(max_jobs=max(1, args.batch_size))
-        if os.getenv("SOCIAL_WORKER_HEARTBEAT_PATH", "").strip():
+        if args.heartbeat_path or os.getenv("SOCIAL_WORKER_HEARTBEAT_PATH", "").strip():
             try:
                 worker.write_heartbeat(status="running", interval_seconds=sleep_interval)
             except Exception:
                 pass
-        print(json.dumps({"worker_id": worker.worker_id, "processed": len(outcomes), "jobs": outcomes}, ensure_ascii=False))
+        print(
+            json.dumps(
+                {
+                    "worker_id": worker.worker_id,
+                    "queue": worker.queue,
+                    "processed": len(outcomes),
+                    "jobs": outcomes,
+                },
+                ensure_ascii=False,
+            )
+        )
         return 0
 
     stop_requested = False
@@ -2220,6 +2360,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         last_activity_snapshot_mono = 0.0
         snapshot_interval_sec = 4 * 3600.0  # Auto-snapshot social engagement metrics every 4 hours
+        capture_snapshots = worker.should_capture_activity_snapshots()
         while not stop_requested:
             try:
                 worker.write_heartbeat(status="running", interval_seconds=sleep_interval)
@@ -2227,7 +2368,7 @@ def main(argv: list[str] | None = None) -> int:
                 pass
             outcomes = worker.run_once(max_jobs=max(1, args.batch_size))
             now_mono = time.monotonic()
-            if not outcomes and (now_mono - last_activity_snapshot_mono) >= snapshot_interval_sec:
+            if capture_snapshots and not outcomes and (now_mono - last_activity_snapshot_mono) >= snapshot_interval_sec:
                 last_activity_snapshot_mono = now_mono
                 try:
                     worker.capture_daily_activity_snapshots()

@@ -117,9 +117,40 @@ cd public_site_phothong && npm install && npm run build && npm run start
 
 ---
 
-## 5. Triển khai Production (3 Domain trên 1 VPS Linux)
+## 5. Chạy bằng Docker Compose & Pipeline CI/CD (GitHub Actions)
 
-Khi đưa lên VPS Ubuntu (khuyến nghị **>= 4 vCPU, 8 GB RAM**, cài sẵn `nginx`, `mariadb-server`, `nodejs`, `python3-venv`, `ffmpeg`):
+Mặc định (Giai đoạn 1), cấu hình Docker Compose và CI/CD được tối ưu để **chỉ khởi chạy Website TITKUL Chính (`titkul.vn`) + Hệ thống Sota** (`mariadb`, `sota_api` + giao diện `/sota/`, `social_worker`, `public_site_api`, `public_site_react` và `nginx`). Hai website vệ tinh (`public_site_mamnon`, `public_site_phothong`) đã có sẵn `Dockerfile` nhưng được giữ ở chế độ chờ (`profiles: ["mamnon"]`, `profiles: ["phothong"]`), không tốn tài nguyên server cho tới khi triển khai Giai đoạn 2.
+
+### Khởi chạy Website Chính + Sota bằng Docker Compose
+
+```bash
+cp .env.docker.example .env.docker
+# Cập nhật mật khẩu DB, JWT_SECRET, SOCIAL_TOKEN_ENCRYPTION_KEY và MAIN_DOMAIN trong .env.docker
+
+# Cách 1: Tự build và chạy 6 container (Web chính + Sota) tại chỗ
+docker compose --env-file .env.docker up -d --build
+
+# Cách 2: Kéo image đã build sẵn từ GitHub Container Registry (tiết kiệm RAM trên VPS)
+docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml pull
+docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml up -d --remove-orphans
+```
+
+### Hệ thống CI/CD (`.github/workflows/`)
+
+- **CI ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)):** Tự động kích hoạt khi `push` hoặc tạo `pull_request` vào `main` / `develop`:
+  1. Dựng container `mariadb:11.4` thật, nạp schema gốc (`deploy/sql/000_bootstrap_core_schema.sql`) + toàn bộ migrations `001 → 005`, chạy bộ test tích hợp của `sota_api` và `public_site_api`.
+  2. Kiểm tra TypeScript + build SPA `sota_admin` (`../sota/`).
+  3. Chạy `typecheck` + `vitest` + `next build` cho Website chính (`public_site_react`).
+  4. Kiểm tra `docker compose config` và build thử 3 Docker image chính (`sota-api`, `public-site-api`, `public-site-react`) với bộ nhớ đệm GitHub Actions (`Buildx GHA cache`).
+- **CD ([`.github/workflows/cd-deploy.yml`](./.github/workflows/cd-deploy.yml)):** Khi push lên `main` (hoặc bấm chạy thủ công `workflow_dispatch`):
+  1. Build và đẩy 3 Docker image (`sota-api`, `public-site-api`, `public-site-react`) gắn tag `latest` + `sha-<commit>` lên **GitHub Container Registry (`ghcr.io`)**.
+  2. Tự động SSH vào VPS Production (khi đã cấu hình GitHub Secrets `PROD_SSH_HOST`, `PROD_SSH_USER`, `PROD_SSH_KEY`, `PROD_DEPLOY_PATH`), kéo image mới, cập nhật container không gián đoạn và kiểm tra `/api/health` của các backend.
+
+---
+
+## 6. Triển khai trực tiếp không qua Docker (Tùy chọn trên VPS Linux)
+
+Khi cài trực tiếp trên VPS Ubuntu (khuyến nghị **>= 4 vCPU, 8 GB RAM**, cài sẵn `nginx`, `mariadb-server`, `nodejs`, `python3-venv`, `ffmpeg`):
 
 1. **Biến môi trường khi Build & Start từng web Next.js:**
    - Đặt `PUBLIC_SITE_URL=https://<domain-tương-ứng>` và `PUBLIC_SITE_API_URL=http://127.0.0.1:8102` **trước khi chạy `npm run build`**.
