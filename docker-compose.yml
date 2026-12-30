@@ -167,7 +167,10 @@ services:
       - titkul_net
 
   # ---------------------------------------------------------------------------
-  # 3b. Social Publishing Worker — Dedicated TikTok Queue (`social_worker_tiktok`)
+  # 3b. Social Publishing Worker — TikTok Priority + Idle General Assist (`social_worker_tiktok`)
+  #     - Exclusively claims TikTok jobs first whenever any TikTok job is due.
+  #     - Assists `social_worker` with general jobs when TikTok queue is idle, and safely
+  #       yields an assisted job back to `queued` for Worker 1 if a TikTok job arrives after 8s.
   # ---------------------------------------------------------------------------
   social_worker_tiktok:
     image: titkul-sota-api:local
@@ -182,7 +185,9 @@ services:
         "-m",
         "social_worker",
         "--queue",
-        "tiktok",
+        "tiktok_priority",
+        "--preempt-after-seconds",
+        "8",
         "--heartbeat-path",
         "/app/sota_api/.runtime/social-worker-tiktok-heartbeat.json",
         "--interval",
@@ -202,7 +207,8 @@ services:
       DB_PREFIX: ${DB_PREFIX:-table_}
       JWT_SECRET: ${JWT_SECRET}
       SOCIAL_TOKEN_ENCRYPTION_KEY: ${SOCIAL_TOKEN_ENCRYPTION_KEY}
-      SOCIAL_WORKER_QUEUE: tiktok
+      SOCIAL_WORKER_QUEUE: tiktok_priority
+      SOCIAL_WORKER_PREEMPT_SECONDS: "8"
       SOCIAL_WORKER_HEARTBEAT_PATH: /app/sota_api/.runtime/social-worker-tiktok-heartbeat.json
       PUBLIC_BASE_URL: ${MAIN_SITE_URL:-https://titkul.vn}
       API_PUBLIC_BASE_URL: ${MAIN_SITE_URL:-https://titkul.vn}

@@ -87,6 +87,7 @@ from social_worker import (
     WORKER_QUEUE_ALL,
     WORKER_QUEUE_GENERAL,
     WORKER_QUEUE_TIKTOK,
+    WORKER_QUEUE_TIKTOK_PRIORITY,
     build_job_queue_sql_filter,
     lock_social_post_hierarchy_root,
     read_worker_heartbeat,
@@ -1254,7 +1255,7 @@ def create_social_publishing_router(
 
         if isinstance(hb, dict):
             raw_q = str(hb.get("queue") or "").strip().lower()
-            if raw_q in {WORKER_QUEUE_ALL, WORKER_QUEUE_GENERAL, WORKER_QUEUE_TIKTOK}:
+            if raw_q in {WORKER_QUEUE_ALL, WORKER_QUEUE_GENERAL, WORKER_QUEUE_TIKTOK, WORKER_QUEUE_TIKTOK_PRIORITY}:
                 hb_queue = raw_q
             raw_wid = hb.get("worker_id")
             if isinstance(raw_wid, str) and raw_wid.strip():
@@ -1452,6 +1453,10 @@ def create_social_publishing_router(
                     "Facebook/Zalo & tác vụ chung (general)",
                     gen_info,
                     per_queue_stats[WORKER_QUEUE_GENERAL],
+                    # When Worker 2 runs in `tiktok_priority` mode and is online, it assists `general`
+                    # jobs whenever TikTok is idle, so `general` is only completely blocked if Worker 2
+                    # is also offline/stale or running strict `tiktok`-only mode.
+                    tk_info["status"] == "online" and tk_info.get("queue") == WORKER_QUEUE_TIKTOK_PRIORITY,
                 ),
                 (
                     WORKER_QUEUE_TIKTOK,
@@ -1459,16 +1464,22 @@ def create_social_publishing_router(
                     "TikTok (tiktok)",
                     tk_info,
                     per_queue_stats[WORKER_QUEUE_TIKTOK],
+                    False,
                 ),
             )
 
-            for q_key, svc_name, q_label, w_info, q_bucket in worker_Specs:
+            for q_key, svc_name, q_label, w_info, q_bucket, has_assist_backup in worker_Specs:
                 w_st = w_info["status"]
                 q_backlog = q_bucket["queued_total"] + q_bucket["running_lease_expired"]
                 if w_st != "online":
                     affected_queues.append(q_key)
                 if w_st == "offline":
                     if q_backlog > 0:
+                        assist_note = (
+                            " (social_worker_tiktok vẫn đang chạy phụ khi rảnh TikTok)"
+                            if has_assist_backup
+                            else ""
+                        )
                         alerts.append(
                             {
                                 "severity": "critical",
@@ -1477,7 +1488,7 @@ def create_social_publishing_router(
                                 "queue": q_key,
                                 "message": (
                                     f"Tiến trình {svc_name} đang dừng (offline), hàng đợi {q_label} bị ảnh hưởng "
-                                    f"với {q_backlog} tác vụ đang chờ xử lý."
+                                    f"với {q_backlog} tác vụ đang chờ xử lý{assist_note}."
                                 ),
                             }
                         )

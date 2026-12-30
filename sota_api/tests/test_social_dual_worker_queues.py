@@ -7,6 +7,8 @@ import os
 import re
 import sqlite3
 import tempfile
+import threading
+import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -28,6 +30,7 @@ from social_worker import (
     WORKER_QUEUE_ALL,
     WORKER_QUEUE_GENERAL,
     WORKER_QUEUE_TIKTOK,
+    WORKER_QUEUE_TIKTOK_PRIORITY,
     SocialWorker,
     build_cli_parser,
     build_job_queue_sql_filter,
@@ -79,6 +82,7 @@ class RealSQLiteSocialHarness:
     """
 
     def __init__(self) -> None:
+        self._lock = threading.RLock()
         self._raw = sqlite3.connect(":memory:", check_same_thread=False)
         self._raw.row_factory = sqlite3.Row
         self._bootstrap_schema()
@@ -165,7 +169,8 @@ class RealSQLiteSocialHarness:
 
     @contextlib.contextmanager
     def connection(self):
-        yield _SQLiteCompatConnection(self._raw)
+        with self._lock:
+            yield _SQLiteCompatConnection(self._raw)
 
 
 class _SQLiteCompatConnection:
@@ -851,6 +856,160 @@ class SocialDualWorkerQueueTests(unittest.TestCase):
         self.assertEqual(self._get_job(j_tt)["state"], "succeeded")
         self.assertEqual(self._get_job(j_fb)["state"], "succeeded")
         self.assertEqual(self._get_job(j_orphan)["state"], "cancelled")
+
+    # =========================================================================
+    # SCENARIO 6: `tiktok_priority` Worker 2 assists ALL general jobs when TikTok
+    # is idle, ALWAYS prioritizes TikTok first, and safely YIELDS an assisted
+    # general job back to `queued` for Worker 1 if a TikTok job arrives after
+    # `preempt_after_seconds` — with ZERO duplicate publishing!
+    # =========================================================================
+    def test_scenario_6_tiktok_priority_work_stealing_and_safe_preemption_handoff(self) -> None:
+        now = utc_now()
+        acc_fb = self._seed_account(1, "facebook_page", "fb_assist_1")
+        acc_zalo = self._seed_account(2, "zalo_oa", "zoa_assist_2")
+        acc_tt = self._seed_account(3, "tiktok", "tt_prio_3")
+
+        # Create a post with 3 images so R2 upload loop runs multiple iterations
+        three_imgs = [
+            {"bucket": "social", "filename": "sample.jpg", "media_kind": "image", "mime_type": "image/jpeg"},
+            {"bucket": "social", "filename": "sample.jpg", "media_kind": "image", "mime_type": "image/jpeg"},
+            {"bucket": "social", "filename": "sample.jpg", "media_kind": "image", "mime_type": "image/jpeg"},
+        ]
+        with self.harness.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO `table_social_posts` (`id`, `title`, `body_text`, `media_json`, `state`, `created_at`, `updated_at`) "
+                "VALUES (61, 'Bài FB nhiều ảnh', 'Nội dung FB', %s, 'publishing', %s, %s)",
+                (json.dumps(three_imgs), now, now),
+            )
+            cur.execute(
+                "INSERT INTO `table_social_post_targets` (`id`, `post_id`, `platform`, `social_account_id`, `platform_payload_json`, `state`, `created_at`, `updated_at`) "
+                "VALUES (71, 61, 'facebook_page', %s, '{}', 'queued', %s, %s)",
+                (acc_fb, now, now),
+            )
+            conn.commit()
+
+        # 6A. When TikTok queue is empty, Worker 2 (`tiktok_priority`) assists and completes a Zalo job!
+        self._seed_post_and_target(post_id=60, target_id=70, platform="zalo_oa", account_id=acc_zalo)
+        zalo_fast_job = self._seed_job(
+            job_id=601,
+            target_id=70,
+            account_id=acc_zalo,
+            job_type="publish",
+            available_at=now - timedelta(seconds=30),
+        )
+
+        worker1_general = self._make_worker(worker_id="worker-1-general", queue=WORKER_QUEUE_GENERAL)
+        worker2_tt_prio = SocialWorker(
+            connection_factory=self.harness.connection,
+            table_name_fn=lambda name: f"table_{name}",
+            safe_upload_path_fn=self._safe_upload_path,
+            upload_root_fn=lambda: self.upload_root,
+            audit_log_fn=lambda *a, **kw: None,
+            allowed_media_buckets=frozenset({"social"}),
+            worker_id="worker-2-tiktok-priority",
+            queue=WORKER_QUEUE_TIKTOK_PRIORITY,
+            lease_seconds=90,
+            preempt_after_seconds=0.12,
+        )
+
+        publish_calls_by_target: list[tuple[str, str]] = []
+
+        class FakeProvider:
+            def publish(self, account: SocialAccount, payload: Any, idem_key: str) -> PublishResult:
+                publish_calls_by_target.append((account.platform, idem_key))
+                if account.platform == "tiktok":
+                    return PublishResult(status="queued_in_inbox", provider_publish_id="tt_prio_inbox_1")
+                return PublishResult(
+                    status="published",
+                    external_post_id=f"{account.platform}_live_ok",
+                    external_url=f"https://example.com/{account.platform}",
+                )
+
+        with (
+            patch("social_worker.get_social_provider", return_value=FakeProvider()),
+            patch("social_worker.upload_media_to_r2", return_value=True),
+        ):
+            assist_out = worker2_tt_prio.run_once(max_jobs=1, now=now)
+
+        self.assertEqual(len(assist_out), 1)
+        self.assertEqual(int(assist_out[0]["job_id"]), zalo_fast_job)
+        self.assertEqual(assist_out[0]["state"], "succeeded")
+        self.assertEqual(self._get_job(zalo_fast_job)["state"], "succeeded")
+
+        # 6B. Now enqueue a slow Facebook 3-image job. Worker 2 starts assisting it;
+        # while Worker 2 is uploading image #1 (> 0.12s), a TikTok job arrives!
+        # Worker 2 MUST yield the Facebook job cleanly back to `queued` (attempt_count=0,
+        # target state reverted to `queued`, ZERO Facebook publish calls), immediately claim & finish
+        # the TikTok job, while Worker 1 picks up and finishes the yielded Facebook job!
+        fb_slow_job = self._seed_job(
+            job_id=602,
+            target_id=71,
+            account_id=acc_fb,
+            job_type="publish",
+            available_at=now - timedelta(seconds=20),
+        )
+        self._seed_post_and_target(post_id=62, target_id=72, platform="tiktok", account_id=acc_tt)
+
+        tiktok_enqueued = False
+        r2_calls_from_w2 = 0
+
+        def slow_r2_upload_with_tiktok_arrival(bucket: str, filename: str, content: bytes, mime: str) -> bool:
+            nonlocal tiktok_enqueued, r2_calls_from_w2
+            if not tiktok_enqueued:
+                r2_calls_from_w2 += 1
+                # Insert an urgent due TikTok job while Worker 2 is busy uploading image #1!
+                self._seed_job(
+                    job_id=603,
+                    target_id=72,
+                    account_id=acc_tt,
+                    job_type="publish",
+                    available_at=now - timedelta(seconds=1),
+                )
+                tiktok_enqueued = True
+                # Exceed `preempt_after_seconds=0.12s` so background/boundary preemption triggers
+                time.sleep(0.22)
+            return True
+
+        publish_calls_by_target.clear()
+        with (
+            patch("social_worker.get_social_provider", return_value=FakeProvider()),
+            patch("social_worker.upload_media_to_r2", side_effect=slow_r2_upload_with_tiktok_arrival),
+        ):
+            # Step 1: Worker 2 runs max_jobs=2:
+            #   - Job 1 (FB #602): preempted & yielded back to `queued`!
+            #   - Job 2 (TikTok #603): claimed immediately by priority pass and succeeded!
+            w2_outcomes = worker2_tt_prio.run_once(max_jobs=2, now=now)
+
+            self.assertEqual(len(w2_outcomes), 2)
+            self.assertEqual(w2_outcomes[0], {"job_id": fb_slow_job, "job_type": "publish", "state": "yielded_for_tiktok"})
+            self.assertEqual(int(w2_outcomes[1]["job_id"]), 603)
+            self.assertEqual(w2_outcomes[1]["state"], "succeeded")
+            self.assertEqual(worker2_tt_prio.jobs_yielded_total, 1)
+
+            # Verify FB job #602 was cleanly returned to `queued` with 0 attempts and 0 errors,
+            # and provider.publish was ONLY called for TikTok so far!
+            fb_after_yield = self._get_job(fb_slow_job)
+            self.assertEqual(fb_after_yield["state"], "queued")
+            self.assertIsNone(fb_after_yield["locked_by"])
+            self.assertIsNone(fb_after_yield["lease_until"])
+            self.assertEqual(int(fb_after_yield["attempt_count"]), 0)
+            self.assertIsNone(fb_after_yield["last_error_code"])
+            self.assertEqual([plat for plat, _ in publish_calls_by_target], ["tiktok"])
+
+            with self.harness.connection() as conn, conn.cursor() as cur:
+                cur.execute("SELECT state FROM `table_social_post_targets` WHERE id=71")
+                tr_71 = cur.fetchone()
+                assert tr_71 is not None
+                self.assertEqual(tr_71["state"], "queued")
+
+            # Step 2: Worker 1 (`general`) immediately claims the yielded FB job #602 and publishes it once!
+            w1_outcomes = worker1_general.run_once(max_jobs=2, now=now)
+            self.assertEqual(len(w1_outcomes), 1)
+            self.assertEqual(int(w1_outcomes[0]["job_id"]), fb_slow_job)
+            self.assertEqual(w1_outcomes[0]["state"], "succeeded")
+
+        # Exactly 1 TikTok publish + 1 Facebook publish (ZERO duplicate posts!)
+        self.assertEqual([plat for plat, _ in publish_calls_by_target], ["tiktok", "facebook_page"])
 
 
 if __name__ == "__main__":

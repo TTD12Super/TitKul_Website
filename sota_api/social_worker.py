@@ -86,7 +86,13 @@ DEFAULT_TIKTOK_WORKER_HEARTBEAT_PATH = (
 WORKER_QUEUE_ALL = "all"
 WORKER_QUEUE_GENERAL = "general"
 WORKER_QUEUE_TIKTOK = "tiktok"
-VALID_WORKER_QUEUES = (WORKER_QUEUE_ALL, WORKER_QUEUE_GENERAL, WORKER_QUEUE_TIKTOK)
+WORKER_QUEUE_TIKTOK_PRIORITY = "tiktok_priority"
+VALID_WORKER_QUEUES = (
+    WORKER_QUEUE_ALL,
+    WORKER_QUEUE_GENERAL,
+    WORKER_QUEUE_TIKTOK,
+    WORKER_QUEUE_TIKTOK_PRIORITY,
+)
 
 
 def normalize_worker_queue(raw_queue: str | None) -> str:
@@ -106,15 +112,15 @@ def build_job_queue_sql_filter(
     Build the SQL predicate filtering `social_jobs` by actual destination platform
     (`COALESCE(t.platform, a.platform)` via LEFT JOINs on `social_post_targets` and
     `social_accounts`) BEFORE `ORDER BY` and `LIMIT`:
-      - `tiktok`: strictly jobs whose target (or fallback account when target_id is NULL/missing)
-        belongs to `'tiktok'`.
+      - `tiktok` / `tiktok_priority` (primary pass): strictly jobs whose target (or fallback
+        account when target_id is NULL/missing) belongs to `'tiktok'`.
       - `general`: all non-TikTok platforms (`facebook_page`, `zalo_oa`, `zalo_personal`, etc.)
         PLUS platform-unaffiliated / targetless / orphaned-target jobs (`IS NULL`).
       - `all`: no platform restriction (single-worker backward-compatible mode).
     """
     norm_q = normalize_worker_queue(queue)
     eff_plat = f"COALESCE({target_alias}.`platform`, {account_alias}.`platform`)"
-    if norm_q == WORKER_QUEUE_TIKTOK:
+    if norm_q in (WORKER_QUEUE_TIKTOK, WORKER_QUEUE_TIKTOK_PRIORITY):
         return f"({eff_plat} = 'tiktok')"
     if norm_q == WORKER_QUEUE_GENERAL:
         return f"({eff_plat} IS NULL OR {eff_plat} <> 'tiktok')"
@@ -123,6 +129,10 @@ def build_job_queue_sql_filter(
 
 class JobLeaseLostError(Exception):
     """Raised when a worker loses ownership of a running job lease (`locked_by` changed or state changed)."""
+
+
+class JobPreemptedForPriorityQueueError(Exception):
+    """Raised when `tiktok_priority` worker safely yields an assisted general job back to `queued` so Worker 1 takes over while Worker 2 immediately handles newly arrived TikTok work."""
 
 
 def is_retryable_db_lock_error(exc: BaseException) -> bool:
@@ -225,7 +235,7 @@ def resolve_worker_heartbeat_path(
     env_override = os.getenv("SOCIAL_WORKER_HEARTBEAT_PATH", "").strip()
     if env_override:
         return Path(env_override)
-    if norm_q == WORKER_QUEUE_TIKTOK:
+    if norm_q in (WORKER_QUEUE_TIKTOK, WORKER_QUEUE_TIKTOK_PRIORITY):
         tk_env = os.getenv("SOCIAL_WORKER_TIKTOK_HEARTBEAT_PATH", "").strip()
         return Path(tk_env) if tk_env else DEFAULT_TIKTOK_WORKER_HEARTBEAT_PATH
     if norm_q == WORKER_QUEUE_GENERAL:
@@ -243,6 +253,7 @@ def write_worker_heartbeat(
     lease_seconds: int,
     jobs_processed_total: int,
     jobs_failed_total: int,
+    jobs_yielded_total: int = 0,
     queue: str = WORKER_QUEUE_ALL,
     pid: int | None = None,
     now: datetime | None = None,
@@ -277,6 +288,7 @@ def write_worker_heartbeat(
         "lease_seconds": max(1, int(lease_seconds)),
         "jobs_processed_total": max(0, int(jobs_processed_total)),
         "jobs_failed_total": max(0, int(jobs_failed_total)),
+        "jobs_yielded_total": max(0, int(jobs_yielded_total)),
     }
     encoded = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
     temporary = target.parent / f".{target.name}.{secrets.token_hex(8)}.tmp"
@@ -479,6 +491,7 @@ class SocialWorker:
         poll_initial_delay_seconds: int = 10,
         lease_heartbeat_interval: float | None = None,
         enable_lease_heartbeat: bool = True,
+        preempt_after_seconds: float = 8.0,
     ) -> None:
         self._connection_factory = connection_factory
         self._table_name = table_name_fn
@@ -498,9 +511,11 @@ class SocialWorker:
         self.poll_initial_delay_seconds = max(1, int(poll_initial_delay_seconds))
         self._lease_heartbeat_interval = lease_heartbeat_interval
         self._enable_lease_heartbeat = bool(enable_lease_heartbeat)
+        self.preempt_after_seconds = max(0.05, float(preempt_after_seconds))
         self.started_at = utc_now()
         self.jobs_processed_total = 0
         self.jobs_failed_total = 0
+        self.jobs_yielded_total = 0
 
     def should_capture_activity_snapshots(self) -> bool:
         """
@@ -527,82 +542,147 @@ class SocialWorker:
             lease_seconds=int(self.lease_seconds),
             jobs_processed_total=self.jobs_processed_total,
             jobs_failed_total=self.jobs_failed_total,
+            jobs_yielded_total=self.jobs_yielded_total,
             queue=self.queue,
             now=now,
             now_epoch=now_epoch,
             heartbeat_path=eff_hb_path,
         )
 
-    def claim_next_job(self, *, now: datetime | None = None, scan_limit: int = 10) -> dict[str, Any] | None:
+    def has_due_tiktok_job(self, *, now: datetime | None = None) -> bool:
+        """Fast SQL check whether at least 1 TikTok job (queued or expired-lease) is waiting right now."""
         ts = now or utc_now()
-        lease_until = ts + timedelta(seconds=self.lease_seconds)
         t_jobs = self._table_name("social_jobs")
         t_targets = self._table_name("social_post_targets")
         t_accounts = self._table_name("social_accounts")
-        queue_sql_pred = build_job_queue_sql_filter(self.queue, target_alias="t", account_alias="a")
-
+        tt_pred = build_job_queue_sql_filter(WORKER_QUEUE_TIKTOK, target_alias="t", account_alias="a")
         with self._connection_factory() as conn:
-            def _claim_tx() -> dict[str, Any] | None:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"SELECT j.id FROM `{t_jobs}` j "
+                    f"LEFT JOIN `{t_targets}` t ON t.id = j.target_id "
+                    f"LEFT JOIN `{t_accounts}` a ON a.id = COALESCE(t.social_account_id, j.account_id) "
+                    "WHERE ("
+                    "  (j.`state`='queued' AND j.`available_at` <= %s) "
+                    "  OR (j.`state`='running' AND j.`lease_until` < %s)"
+                    f") AND {tt_pred} "
+                    "LIMIT 1",
+                    (ts, ts),
+                )
+                found = cur.fetchone() is not None
+            conn.commit()
+        return found
+
+    def _claim_from_partition(
+        self,
+        conn: Any,
+        *,
+        partition_queue: str,
+        ts: datetime,
+        lease_until: datetime,
+        scan_limit: int,
+    ) -> dict[str, Any] | None:
+        t_jobs = self._table_name("social_jobs")
+        t_targets = self._table_name("social_post_targets")
+        t_accounts = self._table_name("social_accounts")
+        queue_sql_pred = build_job_queue_sql_filter(partition_queue, target_alias="t", account_alias="a")
+
+        def _claim_tx() -> dict[str, Any] | None:
+            with conn.cursor() as cur:
+                if partition_queue == WORKER_QUEUE_ALL:
+                    cur.execute(
+                        f"SELECT id FROM `{t_jobs}` "
+                        "WHERE (`state`='queued' AND `available_at` <= %s) "
+                        "   OR (`state`='running' AND `lease_until` < %s) "
+                        "ORDER BY `available_at` ASC, `id` ASC LIMIT %s",
+                        (ts, ts, max(1, int(scan_limit))),
+                    )
+                else:
+                    cur.execute(
+                        f"SELECT j.id FROM `{t_jobs}` j "
+                        f"LEFT JOIN `{t_targets}` t ON t.id = j.target_id "
+                        f"LEFT JOIN `{t_accounts}` a ON a.id = COALESCE(t.social_account_id, j.account_id) "
+                        "WHERE ("
+                        "  (j.`state`='queued' AND j.`available_at` <= %s) "
+                        "  OR (j.`state`='running' AND j.`lease_until` < %s)"
+                        f") AND {queue_sql_pred} "
+                        "ORDER BY j.`available_at` ASC, j.`id` ASC LIMIT %s",
+                        (ts, ts, max(1, int(scan_limit))),
+                    )
+                candidates = [int(r["id"]) for r in cur.fetchall()]
+            conn.commit()
+
+            for job_id in candidates:
                 with conn.cursor() as cur:
-                    if self.queue == WORKER_QUEUE_ALL:
+                    if partition_queue == WORKER_QUEUE_ALL:
                         cur.execute(
-                            f"SELECT id FROM `{t_jobs}` "
-                            "WHERE (`state`='queued' AND `available_at` <= %s) "
-                            "   OR (`state`='running' AND `lease_until` < %s) "
-                            "ORDER BY `available_at` ASC, `id` ASC LIMIT %s",
-                            (ts, ts, max(1, int(scan_limit))),
+                            f"UPDATE `{t_jobs}` SET "
+                            "`state`='running', `locked_by`=%s, `lease_until`=%s, `updated_at`=%s "
+                            "WHERE id=%s AND ("
+                            "  (`state`='queued' AND `available_at` <= %s) "
+                            "  OR (`state`='running' AND `lease_until` < %s)"
+                            ")",
+                            (self.worker_id, lease_until, ts, job_id, ts, ts),
                         )
                     else:
                         cur.execute(
-                            f"SELECT j.id FROM `{t_jobs}` j "
+                            f"UPDATE `{t_jobs}` j "
                             f"LEFT JOIN `{t_targets}` t ON t.id = j.target_id "
                             f"LEFT JOIN `{t_accounts}` a ON a.id = COALESCE(t.social_account_id, j.account_id) "
-                            "WHERE ("
+                            "SET j.`state`='running', j.`locked_by`=%s, j.`lease_until`=%s, j.`updated_at`=%s "
+                            "WHERE j.id=%s AND ("
                             "  (j.`state`='queued' AND j.`available_at` <= %s) "
                             "  OR (j.`state`='running' AND j.`lease_until` < %s)"
-                            f") AND {queue_sql_pred} "
-                            "ORDER BY j.`available_at` ASC, j.`id` ASC LIMIT %s",
-                            (ts, ts, max(1, int(scan_limit))),
+                            f") AND {queue_sql_pred}",
+                            (self.worker_id, lease_until, ts, job_id, ts, ts),
                         )
-                    candidates = [int(r["id"]) for r in cur.fetchall()]
+                    claimed = int(cur.rowcount or 0) == 1
                 conn.commit()
-
-                for job_id in candidates:
+                if claimed:
                     with conn.cursor() as cur:
-                        if self.queue == WORKER_QUEUE_ALL:
-                            cur.execute(
-                                f"UPDATE `{t_jobs}` SET "
-                                "`state`='running', `locked_by`=%s, `lease_until`=%s, `updated_at`=%s "
-                                "WHERE id=%s AND ("
-                                "  (`state`='queued' AND `available_at` <= %s) "
-                                "  OR (`state`='running' AND `lease_until` < %s)"
-                                ")",
-                                (self.worker_id, lease_until, ts, job_id, ts, ts),
-                            )
-                        else:
-                            cur.execute(
-                                f"UPDATE `{t_jobs}` j "
-                                f"LEFT JOIN `{t_targets}` t ON t.id = j.target_id "
-                                f"LEFT JOIN `{t_accounts}` a ON a.id = COALESCE(t.social_account_id, j.account_id) "
-                                "SET j.`state`='running', j.`locked_by`=%s, j.`lease_until`=%s, j.`updated_at`=%s "
-                                "WHERE j.id=%s AND ("
-                                "  (j.`state`='queued' AND j.`available_at` <= %s) "
-                                "  OR (j.`state`='running' AND j.`lease_until` < %s)"
-                                f") AND {queue_sql_pred}",
-                                (self.worker_id, lease_until, ts, job_id, ts, ts),
-                            )
-                        claimed = int(cur.rowcount or 0) == 1
+                        cur.execute(f"SELECT * FROM `{t_jobs}` WHERE id=%s LIMIT 1", (job_id,))
+                        row = cur.fetchone()
                     conn.commit()
-                    if claimed:
-                        with conn.cursor() as cur:
-                            cur.execute(f"SELECT * FROM `{t_jobs}` WHERE id=%s LIMIT 1", (job_id,))
-                            row = cur.fetchone()
-                        conn.commit()
-                        if row:
-                            return row
-                return None
+                    if row:
+                        row = dict(row)
+                        row["_claimed_partition"] = partition_queue
+                        return row
+            return None
 
-            return run_db_tx_with_deadlock_retry(_claim_tx, max_attempts=3, conn=conn)
+        return run_db_tx_with_deadlock_retry(_claim_tx, max_attempts=3, conn=conn)
+
+    def claim_next_job(self, *, now: datetime | None = None, scan_limit: int = 10) -> dict[str, Any] | None:
+        ts = now or utc_now()
+        lease_until = ts + timedelta(seconds=self.lease_seconds)
+
+        with self._connection_factory() as conn:
+            if self.queue == WORKER_QUEUE_TIKTOK_PRIORITY:
+                # 1. Always prioritize TikTok jobs first (exclusive to Worker 2).
+                tt_row = self._claim_from_partition(
+                    conn,
+                    partition_queue=WORKER_QUEUE_TIKTOK,
+                    ts=ts,
+                    lease_until=lease_until,
+                    scan_limit=scan_limit,
+                )
+                if tt_row is not None:
+                    return tt_row
+                # 2. Only when TikTok queue is completely idle, assist Worker 1 with 1 general job!
+                return self._claim_from_partition(
+                    conn,
+                    partition_queue=WORKER_QUEUE_GENERAL,
+                    ts=ts,
+                    lease_until=lease_until,
+                    scan_limit=scan_limit,
+                )
+
+            return self._claim_from_partition(
+                conn,
+                partition_queue=self.queue,
+                ts=ts,
+                lease_until=lease_until,
+                scan_limit=scan_limit,
+            )
 
     def run_once(self, *, max_jobs: int = 20, now: datetime | None = None) -> list[dict[str, Any]]:
         processed: list[dict[str, Any]] = []
@@ -612,7 +692,9 @@ class SocialWorker:
                 break
             outcome = self.process_claimed_job(job_row, now=now)
             processed.append(outcome)
-            if outcome.get("state") != "lease_lost_aborted":
+            if outcome.get("state") == "yielded_for_tiktok":
+                self.jobs_yielded_total += 1
+            elif outcome.get("state") != "lease_lost_aborted":
                 self.jobs_processed_total += 1
                 if outcome.get("state") in {"failed", "dead_letter"} or outcome.get("error_code"):
                     self.jobs_failed_total += 1
@@ -955,20 +1037,94 @@ class SocialWorker:
         if not still_owned:
             raise JobLeaseLostError(f"Worker {self.worker_id} lost lease ownership of job #{job_id}")
 
+    def _yield_assisted_job_back_to_queue(
+        self,
+        conn: Any,
+        *,
+        job_row: dict[str, Any],
+        target_row: dict[str, Any] | None,
+        revert_target_to_queued: bool,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """
+        Safely hand an assisted non-TikTok job back to `state='queued'` (without incrementing
+        `attempt_count` or recording an error) so Worker 1 (`social_worker`) picks it up immediately,
+        freeing Worker 2 (`social_worker_tiktok`) to process newly arrived TikTok jobs right away.
+        """
+        ts = now or utc_now()
+        job_id = int(job_row["id"])
+        job_type = str(job_row["job_type"])
+        t_jobs = self._table_name("social_jobs")
+        t_targets = self._table_name("social_post_targets")
+
+        def _yield_tx() -> bool:
+            if target_row is not None and revert_target_to_queued:
+                post_id = int(target_row["post_id"])
+                target_id = int(target_row["id"])
+                lock_social_post_hierarchy_root(conn, table_name_fn=self._table_name, post_id=post_id)
+                with conn.cursor() as cur:
+                    # Only revert target state from 'publishing' -> 'queued' if no provider_publish_id
+                    # checkpoint was written yet; if a checkpoint exists, keep 'publishing' + checkpoint
+                    # intact so Worker 1 resumes seamlessly from that checkpoint without duplicate post!
+                    if not str(target_row.get("provider_publish_id") or "").strip():
+                        cur.execute(
+                            f"UPDATE `{t_targets}` SET `state`='queued', `updated_at`=%s "
+                            "WHERE id=%s AND `state`='publishing' AND (`provider_publish_id` IS NULL OR `provider_publish_id`='')",
+                            (ts, target_id),
+                        )
+                reconcile_social_post_state(conn, table_name_fn=self._table_name, post_id=post_id, now=ts)
+
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"UPDATE `{t_jobs}` SET `state`='queued', `lease_until`=NULL, `locked_by`=NULL, `updated_at`=%s "
+                    "WHERE id=%s AND `state`='running' AND `locked_by`=%s",
+                    (ts, job_id, self.worker_id),
+                )
+                released = int(cur.rowcount or 0) == 1
+            if not released:
+                conn.rollback()
+                return False
+            conn.commit()
+            return True
+
+        ok = run_db_tx_with_deadlock_retry(_yield_tx, max_attempts=3, conn=conn)
+        if not ok:
+            return {"job_id": job_id, "state": "lease_lost_aborted"}
+        return {
+            "job_id": job_id,
+            "job_type": job_type,
+            "state": "yielded_for_tiktok",
+        }
+
     @contextlib.contextmanager
-    def _lease_heartbeat_guard(self, job_id: int) -> Iterator[threading.Event]:
+    def _lease_heartbeat_guard(
+        self,
+        job_id: int,
+        *,
+        is_assisted_general_job: bool = False,
+        job_started_mono: float | None = None,
+        preempt_event: threading.Event | None = None,
+    ) -> Iterator[threading.Event]:
         """
         Keep renewing `table_social_jobs.lease_until` on a short-lived background DB connection
-        every `max(5.0, self.lease_seconds / 3.0)` seconds while the worker thread uploads
-        large media files to R2, setting `lease_lost` immediately if renewal returns `False`.
+        while the worker thread prepares/uploads media, setting `lease_lost` immediately if renewal
+        returns `False` OR (when `is_assisted_general_job=True` on `tiktok_priority` worker) setting
+        both `preempt_event` and `lease_lost` once elapsed time >= `self.preempt_after_seconds` and
+        a TikTok job becomes due in the database.
         """
         lease_lost = threading.Event()
-        if not self._enable_lease_heartbeat:
+        watch_preempt = bool(
+            is_assisted_general_job
+            and self.queue == WORKER_QUEUE_TIKTOK_PRIORITY
+            and preempt_event is not None
+        )
+        if not self._enable_lease_heartbeat and not watch_preempt:
             yield lease_lost
             return
 
         stop_event = threading.Event()
-        interval = (
+        start_mono = job_started_mono if job_started_mono is not None else time.monotonic()
+        base_hb_interval = (
             max(0.02, float(self._lease_heartbeat_interval))
             if self._lease_heartbeat_interval is not None
             else (
@@ -977,19 +1133,31 @@ class SocialWorker:
                 else max(0.05, float(self.lease_seconds) / 3.0)
             )
         )
+        poll_interval = min(base_hb_interval, max(0.05, min(1.5, self.preempt_after_seconds / 2.0))) if watch_preempt else base_hb_interval
 
         def _heartbeat_loop() -> None:
-            while not stop_event.wait(interval):
+            last_renew_mono = time.monotonic()
+            while not stop_event.wait(poll_interval):
+                now_mono = time.monotonic()
                 try:
-                    with self._connection_factory() as hb_conn:
-                        owned = run_db_tx_with_deadlock_retry(
-                            lambda: self._renew_job_lease(hb_conn, job_id=job_id),
-                            max_attempts=2,
-                            conn=hb_conn,
-                        )
-                    if not owned:
-                        lease_lost.set()
-                        return
+                    if self._enable_lease_heartbeat and (now_mono - last_renew_mono) >= base_hb_interval:
+                        last_renew_mono = now_mono
+                        with self._connection_factory() as hb_conn:
+                            owned = run_db_tx_with_deadlock_retry(
+                                lambda: self._renew_job_lease(hb_conn, job_id=job_id),
+                                max_attempts=2,
+                                conn=hb_conn,
+                            )
+                        if not owned:
+                            lease_lost.set()
+                            return
+
+                    if watch_preempt and (now_mono - start_mono) >= self.preempt_after_seconds:
+                        if self.has_due_tiktok_job():
+                            assert preempt_event is not None
+                            preempt_event.set()
+                            lease_lost.set()
+                            return
                 except Exception:
                     # Main thread performs definitive `_assert_job_lease_owned` check on exit.
                     pass
@@ -1507,6 +1675,21 @@ class SocialWorker:
             post_id = int(target_row["post_id"])
             platform = str(target_row["platform"])
             eff_account_id = int(target_row.get("social_account_id") or account_id or 0)
+            is_assisted_general_job = (
+                self.queue == WORKER_QUEUE_TIKTOK_PRIORITY and platform != "tiktok"
+            )
+            job_started_mono = time.monotonic()
+            preempt_event = threading.Event()
+            marked_publishing_this_run = False
+
+            def _check_preempt_boundary() -> None:
+                if not is_assisted_general_job:
+                    return
+                if preempt_event.is_set():
+                    raise JobPreemptedForPriorityQueueError(f"Preempting assisted {platform} job #{job_id} for TikTok")
+                if (time.monotonic() - job_started_mono) >= self.preempt_after_seconds and self.has_due_tiktok_job():
+                    preempt_event.set()
+                    raise JobPreemptedForPriorityQueueError(f"Preempting assisted {platform} job #{job_id} for TikTok")
 
             with conn.cursor() as cur:
                 cur.execute(f"SELECT * FROM `{t_posts}` WHERE id=%s LIMIT 1", (post_id,))
@@ -1592,6 +1775,7 @@ class SocialWorker:
 
             try:
                 acc_obj = self._prepare_account_with_valid_token(conn, acc_row, now=ts)
+                _check_preempt_boundary()
                 self._assert_job_lease_owned(conn, job_id=job_id)
                 provider = get_social_provider(platform)
 
@@ -1639,6 +1823,10 @@ class SocialWorker:
 
                     run_db_tx_with_deadlock_retry(_cp_tx, max_attempts=3, conn=conn)
                     target_row["provider_publish_id"] = clean_cp
+                    # Safe checkpoint persisted to DB (e.g. Zalo OA video_id verified): if TikTok arrived
+                    # after `preempt_after_seconds`, yield right here BEFORE creating the article so
+                    # Worker 1 resumes from `clean_cp` with zero duplicate post risk!
+                    _check_preempt_boundary()
 
                 if job_type == "publish":
                     # Reclaim check 2: if provider_publish_id was already stored before worker restart,
@@ -1648,8 +1836,14 @@ class SocialWorker:
                         if platform == "zalo_oa" and existing_pub_id.startswith("zalo_vid_") and hasattr(provider, "advance_video_publish"):
                             target_opts_cp = _parse_json_dict(target_row.get("platform_payload_json"))
                             raw_media_cp = target_opts_cp.get("media") if isinstance(target_opts_cp.get("media"), list) else _parse_json_list(post_row.get("media_json"))
-                            with self._lease_heartbeat_guard(job_id) as lease_lost:
+                            with self._lease_heartbeat_guard(
+                                job_id,
+                                is_assisted_general_job=is_assisted_general_job,
+                                job_started_mono=job_started_mono,
+                                preempt_event=preempt_event,
+                            ) as lease_lost:
                                 media_refs_cp = self._build_media_asset_refs(raw_media_cp, platform=platform, abort_event=lease_lost)
+                                _check_preempt_boundary()
                                 self._assert_job_lease_owned(conn, job_id=job_id)
                                 cp_payload = PublishPayload(
                                     body_text=str(post_row.get("body_text") or ""),
@@ -1662,6 +1856,7 @@ class SocialWorker:
                                     lambda a: getattr(provider, "advance_video_publish")(a, existing_pub_id, cp_payload)
                                 )
                         else:
+                            _check_preempt_boundary()
                             poll_res = _call_with_reactive_refresh(lambda a: provider.poll_status(a, existing_pub_id))
                         return self._apply_publish_or_poll_result(
                             conn,
@@ -1673,6 +1868,8 @@ class SocialWorker:
                             is_poll=True,
                             now=ts,
                         )
+
+                    was_target_queued = str(target_row.get("state") or "") == "queued"
 
                     # Mark target as 'publishing' before making the network request.
                     def _mark_publishing_tx() -> None:
@@ -1686,16 +1883,23 @@ class SocialWorker:
                         conn.commit()
 
                     run_db_tx_with_deadlock_retry(_mark_publishing_tx, max_attempts=3, conn=conn)
+                    marked_publishing_this_run = was_target_queued
 
                     target_opts = _parse_json_dict(target_row.get("platform_payload_json"))
                     raw_media = target_opts.get("media") if isinstance(target_opts.get("media"), list) else _parse_json_list(post_row.get("media_json"))
-                    with self._lease_heartbeat_guard(job_id) as lease_lost:
+                    with self._lease_heartbeat_guard(
+                        job_id,
+                        is_assisted_general_job=is_assisted_general_job,
+                        job_started_mono=job_started_mono,
+                        preempt_event=preempt_event,
+                    ) as lease_lost:
                         media_refs = self._build_media_asset_refs(
                             raw_media,
                             platform=platform,
                             abort_event=lease_lost,
                             platform_options=target_opts,
                         )
+                        _check_preempt_boundary()
                         if lease_lost.is_set():
                             raise JobLeaseLostError(f"Worker {self.worker_id} lost lease during media upload for job #{job_id}")
                         self._assert_job_lease_owned(conn, job_id=job_id)
@@ -1742,8 +1946,14 @@ class SocialWorker:
                     if platform == "zalo_oa" and provider_pub_id.startswith("zalo_vid_") and hasattr(provider, "advance_video_publish"):
                         target_opts_poll = _parse_json_dict(target_row.get("platform_payload_json"))
                         raw_media_poll = target_opts_poll.get("media") if isinstance(target_opts_poll.get("media"), list) else _parse_json_list(post_row.get("media_json"))
-                        with self._lease_heartbeat_guard(job_id) as lease_lost:
+                        with self._lease_heartbeat_guard(
+                            job_id,
+                            is_assisted_general_job=is_assisted_general_job,
+                            job_started_mono=job_started_mono,
+                            preempt_event=preempt_event,
+                        ) as lease_lost:
                             media_refs_poll = self._build_media_asset_refs(raw_media_poll, platform=platform, abort_event=lease_lost)
+                            _check_preempt_boundary()
                             self._assert_job_lease_owned(conn, job_id=job_id)
                             poll_payload = PublishPayload(
                                 body_text=str(post_row.get("body_text") or ""),
@@ -1756,6 +1966,7 @@ class SocialWorker:
                                 lambda a: getattr(provider, "advance_video_publish")(a, provider_pub_id, poll_payload)
                             )
                     else:
+                        _check_preempt_boundary()
                         poll_res = _call_with_reactive_refresh(lambda a: provider.poll_status(a, provider_pub_id))
                     return self._apply_publish_or_poll_result(
                         conn,
@@ -1797,12 +2008,18 @@ class SocialWorker:
                         if isinstance(candidate_opts.get("media"), list)
                         else _parse_json_list(post_row.get("media_json"))
                     )
-                    with self._lease_heartbeat_guard(job_id) as lease_lost:
+                    with self._lease_heartbeat_guard(
+                        job_id,
+                        is_assisted_general_job=is_assisted_general_job,
+                        job_started_mono=job_started_mono,
+                        preempt_event=preempt_event,
+                    ) as lease_lost:
                         media_refs = self._build_media_asset_refs(
                             raw_media,
                             platform=platform,
                             abort_event=lease_lost,
                         )
+                        _check_preempt_boundary()
                         if lease_lost.is_set():
                             raise JobLeaseLostError(f"Worker {self.worker_id} lost lease during edit media upload for job #{job_id}")
                         self._assert_job_lease_owned(conn, job_id=job_id)
@@ -1893,7 +2110,13 @@ class SocialWorker:
                             now=ts,
                             keep_target_published_on_delete_fail=(str(target_row.get("state")) == "published"),
                         )
-                    with self._lease_heartbeat_guard(job_id) as lease_lost:
+                    with self._lease_heartbeat_guard(
+                        job_id,
+                        is_assisted_general_job=is_assisted_general_job,
+                        job_started_mono=job_started_mono,
+                        preempt_event=preempt_event,
+                    ) as lease_lost:
+                        _check_preempt_boundary()
                         if lease_lost.is_set():
                             raise JobLeaseLostError(f"Worker {self.worker_id} lost lease before delete for job #{job_id}")
                         self._assert_job_lease_owned(conn, job_id=job_id)
@@ -1952,11 +2175,31 @@ class SocialWorker:
 
                 return self._finish_job_cancelled(conn, job_id=job_id, reason=f"unsupported_job_type_{job_type}", now=ts)
 
+            except JobPreemptedForPriorityQueueError:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                return self._yield_assisted_job_back_to_queue(
+                    conn,
+                    job_row=job_row,
+                    target_row=target_row,
+                    revert_target_to_queued=marked_publishing_this_run,
+                    now=utc_now(),
+                )
             except JobLeaseLostError:
                 try:
                     conn.rollback()
                 except Exception:
                     pass
+                if is_assisted_general_job and preempt_event.is_set():
+                    return self._yield_assisted_job_back_to_queue(
+                        conn,
+                        job_row=job_row,
+                        target_row=target_row,
+                        revert_target_to_queued=marked_publishing_this_run,
+                        now=utc_now(),
+                    )
                 return {"job_id": job_id, "state": "lease_lost_aborted"}
             except SocialAPIError as exc:
                 return self._handle_job_failure(
@@ -2267,6 +2510,7 @@ def build_default_worker(
     heartbeat_path: Path | str | None = None,
     lease_seconds: int = 90,
     poll_initial_delay_seconds: int = 10,
+    preempt_after_seconds: float = 8.0,
 ) -> SocialWorker:
     import app as app_module
     from social_publishing import SOCIAL_ALLOWED_MEDIA_BUCKETS, write_social_audit_log
@@ -2283,6 +2527,7 @@ def build_default_worker(
         heartbeat_path=heartbeat_path,
         lease_seconds=lease_seconds,
         poll_initial_delay_seconds=poll_initial_delay_seconds,
+        preempt_after_seconds=preempt_after_seconds,
     )
 
 
@@ -2290,12 +2535,23 @@ def build_cli_parser() -> argparse.ArgumentParser:
     env_default_queue = os.getenv("SOCIAL_WORKER_QUEUE", WORKER_QUEUE_ALL).strip().lower() or WORKER_QUEUE_ALL
     if env_default_queue not in VALID_WORKER_QUEUES:
         env_default_queue = WORKER_QUEUE_ALL
+    env_preempt = float(os.getenv("SOCIAL_WORKER_PREEMPT_SECONDS", "8.0").strip() or "8.0")
     parser = argparse.ArgumentParser(description="TITKUL Sota Social Publishing MySQL Lease Worker")
     parser.add_argument(
         "--queue",
         choices=VALID_WORKER_QUEUES,
         default=env_default_queue,
-        help="Queue partition to process: 'tiktok' (TikTok jobs only), 'general' (other platforms + shared/targetless jobs), or 'all' (single-worker mode, default).",
+        help=(
+            "Queue partition to process: 'tiktok_priority' (prioritizes TikTok exclusively first, assists general jobs "
+            "when TikTok is idle and yields back to Worker 1 if a TikTok job arrives after --preempt-after-seconds), "
+            "'tiktok' (TikTok jobs only), 'general' (non-TikTok + shared/targetless jobs), or 'all' (single-worker default)."
+        ),
+    )
+    parser.add_argument(
+        "--preempt-after-seconds",
+        type=float,
+        default=env_preempt,
+        help="When running --queue tiktok_priority, max seconds an assisted non-TikTok job runs before yielding back to 'queued' if a TikTok job arrives (default: 8s).",
     )
     parser.add_argument(
         "--heartbeat-path",
@@ -2320,6 +2576,7 @@ def main(argv: list[str] | None = None) -> int:
         queue=args.queue,
         heartbeat_path=args.heartbeat_path,
         lease_seconds=max(15, args.lease_seconds),
+        preempt_after_seconds=max(0.1, float(args.preempt_after_seconds)),
     )
 
     sleep_interval = max(1.0, float(args.interval))
