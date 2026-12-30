@@ -1,13 +1,13 @@
 # =============================================================================
 # TITKUL Docker Compose Stack
 #
-# Giai đoạn 1 (Mặc định): Chỉ khởi chạy Website TITKUL Chính + Hệ thống Sota
-#   (mariadb, sota_api + /sota/, social_worker, social_worker_tiktok, public_site_api, public_site_react, nginx)
+# Giai đoạn 1 (Mặc định): Khởi chạy Website TITKUL Chính + Website TITKUL Mầm non + Hệ thống Sota
+#   (mariadb, sota_api + /sota/, social_worker, social_worker_tiktok, public_site_api,
+#    public_site_react, public_site_mamnon, nginx)
 #   cp .env.docker.example .env.docker
 #   docker compose --env-file .env.docker up -d --build
 #
-# Giai đoạn 2 (Tùy chọn về sau khi đã có tên miền riêng cho Mầm non / Phổ thông):
-#   docker compose --env-file .env.docker --profile mamnon up -d --build
+# Giai đoạn 2 (Tùy chọn về sau khi triển khai Website Phổ thông):
 #   docker compose --env-file .env.docker --profile phothong up -d --build
 # =============================================================================
 
@@ -247,7 +247,7 @@ services:
       PUBLIC_DB_PREFIX: ${DB_PREFIX:-table_}
       PUBLIC_DB_POOL_SIZE: ${PUBLIC_DB_POOL_SIZE:-12}
       PUBLIC_SITE_ROOT: /app
-      PUBLIC_ALLOWED_ORIGINS: ${PUBLIC_ALLOWED_ORIGINS:-https://titkul.vn}
+      PUBLIC_ALLOWED_ORIGINS: ${PUBLIC_ALLOWED_ORIGINS:-https://titkul.vn,https://mamnon.titkul.vn}
       PUBLIC_TRUSTED_PROXIES: ${PUBLIC_TRUSTED_PROXIES:-127.0.0.1,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16}
       PUBLIC_RECAPTCHA_ACTIVE: ${PUBLIC_RECAPTCHA_ACTIVE:-false}
       PUBLIC_RECAPTCHA_SITE_KEY: ${PUBLIC_RECAPTCHA_SITE_KEY:-}
@@ -274,7 +274,7 @@ services:
       args:
         PUBLIC_SITE_URL: ${MAIN_SITE_URL:-https://titkul.vn}
         PUBLIC_SITE_API_URL: http://public_site_api:8102
-        TITKUL_PRESCHOOL_URL: ${TITKUL_PRESCHOOL_URL:-}
+        TITKUL_PRESCHOOL_URL: ${TITKUL_PRESCHOOL_URL:-https://mamnon.titkul.vn}
     image: titkul-public-site-react:local
     container_name: titkul-site-main
     restart: unless-stopped
@@ -284,14 +284,40 @@ services:
     environment:
       PUBLIC_SITE_URL: ${MAIN_SITE_URL:-https://titkul.vn}
       PUBLIC_SITE_API_URL: http://public_site_api:8102
-      TITKUL_PRESCHOOL_URL: ${TITKUL_PRESCHOOL_URL:-}
+      TITKUL_PRESCHOOL_URL: ${TITKUL_PRESCHOOL_URL:-https://mamnon.titkul.vn}
     expose:
       - "3001"
     networks:
       - titkul_net
 
   # ---------------------------------------------------------------------------
-  # 6. Nginx Reverse Proxy (Routes `MAIN_DOMAIN` -> Website chính + `/sota/`)
+  # 6. Website TITKUL Mầm non (`public_site_mamnon` :3002) — ACTIVE IN PHASE 1
+  # ---------------------------------------------------------------------------
+  public_site_mamnon:
+    build:
+      context: .
+      dockerfile: public_site_mamnon/Dockerfile
+      args:
+        PUBLIC_SITE_URL: ${MAMNON_SITE_URL:-https://mamnon.titkul.vn}
+        PUBLIC_SITE_API_URL: http://public_site_api:8102
+        NEXT_PUBLIC_TITKUL_MAIN_URL: ${MAIN_SITE_URL:-https://titkul.vn}
+    image: titkul-public-site-mamnon:local
+    container_name: titkul-site-mamnon
+    restart: unless-stopped
+    depends_on:
+      public_site_api:
+        condition: service_healthy
+    environment:
+      PUBLIC_SITE_URL: ${MAMNON_SITE_URL:-https://mamnon.titkul.vn}
+      PUBLIC_SITE_API_URL: http://public_site_api:8102
+      NEXT_PUBLIC_TITKUL_MAIN_URL: ${MAIN_SITE_URL:-https://titkul.vn}
+    expose:
+      - "3002"
+    networks:
+      - titkul_net
+
+  # ---------------------------------------------------------------------------
+  # 7. Nginx Reverse Proxy (`MAIN_DOMAIN` -> Web chính + `/sota/`, `MAMNON_DOMAIN` -> Web Mầm non)
   # ---------------------------------------------------------------------------
   nginx:
     image: nginx:1.27-alpine
@@ -302,13 +328,16 @@ services:
         condition: service_healthy
       public_site_react:
         condition: service_healthy
+      public_site_mamnon:
+        condition: service_healthy
     environment:
       MAIN_DOMAIN: ${MAIN_DOMAIN:-titkul.vn}
+      MAMNON_DOMAIN: ${MAMNON_DOMAIN:-mamnon.titkul.vn}
     command:
       - /bin/sh
       - -c
       - |
-        envsubst '$${MAIN_DOMAIN}' \
+        envsubst '$${MAIN_DOMAIN} $${MAMNON_DOMAIN}' \
           < /etc/nginx/titkul-templates/titkul-main.conf.template \
           > /etc/nginx/conf.d/default.conf \
         && exec nginx -g 'daemon off;'
@@ -317,31 +346,6 @@ services:
     volumes:
       - ./deploy/nginx/templates/titkul-main.conf.template:/etc/nginx/titkul-templates/titkul-main.conf.template:ro
       - ./upload:/var/www/titkul/upload:ro
-    networks:
-      - titkul_net
-
-  # ---------------------------------------------------------------------------
-  # [PHASE 2 — HELD BACK] Website Mầm non (chỉ chạy khi truyền `--profile mamnon`)
-  # ---------------------------------------------------------------------------
-  public_site_mamnon:
-    profiles: ["mamnon", "all-sites"]
-    build:
-      context: .
-      dockerfile: public_site_mamnon/Dockerfile
-      args:
-        PUBLIC_SITE_URL: ${MAMNON_SITE_URL:-http://127.0.0.1:3002}
-        PUBLIC_SITE_API_URL: http://public_site_api:8102
-    image: titkul-public-site-mamnon:local
-    container_name: titkul-site-mamnon
-    restart: unless-stopped
-    depends_on:
-      public_site_api:
-        condition: service_healthy
-    environment:
-      PUBLIC_SITE_URL: ${MAMNON_SITE_URL:-http://127.0.0.1:3002}
-      PUBLIC_SITE_API_URL: http://public_site_api:8102
-    expose:
-      - "3002"
     networks:
       - titkul_net
 

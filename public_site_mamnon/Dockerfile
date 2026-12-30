@@ -13,12 +13,14 @@ RUN npm ci --no-audit --no-fund
 FROM node:22-bookworm-slim AS builder
 WORKDIR /workspace/public_site_mamnon
 
-ARG PUBLIC_SITE_URL="http://127.0.0.1:3002"
+ARG PUBLIC_SITE_URL="https://mamnon.titkul.vn"
 ARG PUBLIC_SITE_API_URL="http://public_site_api:8102"
+ARG NEXT_PUBLIC_TITKUL_MAIN_URL="https://titkul.vn"
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     PUBLIC_SITE_URL=${PUBLIC_SITE_URL} \
-    PUBLIC_SITE_API_URL=${PUBLIC_SITE_API_URL}
+    PUBLIC_SITE_API_URL=${PUBLIC_SITE_API_URL} \
+    NEXT_PUBLIC_TITKUL_MAIN_URL=${NEXT_PUBLIC_TITKUL_MAIN_URL}
 
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
@@ -33,13 +35,15 @@ RUN npm run build && npm prune --omit=dev
 FROM node:22-bookworm-slim AS runner
 WORKDIR /app
 
-ARG PUBLIC_SITE_URL="http://127.0.0.1:3002"
+ARG PUBLIC_SITE_URL="https://mamnon.titkul.vn"
 ARG PUBLIC_SITE_API_URL="http://public_site_api:8102"
+ARG NEXT_PUBLIC_TITKUL_MAIN_URL="https://titkul.vn"
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     PORT=3002 \
     PUBLIC_SITE_URL=${PUBLIC_SITE_URL} \
-    PUBLIC_SITE_API_URL=${PUBLIC_SITE_API_URL}
+    PUBLIC_SITE_API_URL=${PUBLIC_SITE_API_URL} \
+    NEXT_PUBLIC_TITKUL_MAIN_URL=${NEXT_PUBLIC_TITKUL_MAIN_URL}
 
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
     && rm -rf /var/lib/apt/lists/* \

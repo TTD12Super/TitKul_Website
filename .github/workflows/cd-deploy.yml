@@ -1,4 +1,4 @@
-name: CD — Publish GHCR Images & Deploy Web Chính + Sota
+name: CD — Publish GHCR Images & Deploy Web Chính + Mầm non + Sota
 
 on:
   push:
@@ -39,6 +39,8 @@ jobs:
             dockerfile: public_site_api/Dockerfile
           - name: public-site-react
             dockerfile: public_site_react/Dockerfile
+          - name: public-site-mamnon
+            dockerfile: public_site_mamnon/Dockerfile
 
     steps:
       - name: Checkout repository
@@ -66,9 +68,10 @@ jobs:
           file: ${{ matrix.dockerfile }}
           push: true
           build-args: |
-            PUBLIC_SITE_URL=${{ vars.MAIN_SITE_URL || 'https://titkul.vn' }}
+            PUBLIC_SITE_URL=${{ matrix.name == 'public-site-mamnon' && (vars.MAMNON_SITE_URL || 'https://mamnon.titkul.vn') || (vars.MAIN_SITE_URL || 'https://titkul.vn') }}
             PUBLIC_SITE_API_URL=http://public_site_api:8102
-            TITKUL_PRESCHOOL_URL=${{ vars.TITKUL_PRESCHOOL_URL || '' }}
+            TITKUL_PRESCHOOL_URL=${{ vars.TITKUL_PRESCHOOL_URL || vars.MAMNON_SITE_URL || 'https://mamnon.titkul.vn' }}
+            NEXT_PUBLIC_TITKUL_MAIN_URL=${{ vars.MAIN_SITE_URL || 'https://titkul.vn' }}
           tags: |
             ${{ steps.repo.outputs.prefix }}/${{ matrix.name }}:latest
             ${{ steps.repo.outputs.prefix }}/${{ matrix.name }}:sha-${{ github.sha }}
@@ -146,9 +149,11 @@ jobs:
             for i in $(seq 1 20); do
               if docker exec titkul-sota-api curl -fsS http://127.0.0.1:8101/api/health >/dev/null \
                 && docker exec titkul-public-site-api curl -fsS http://127.0.0.1:8102/api/health >/dev/null \
+                && docker exec titkul-site-main curl -fsS http://127.0.0.1:3001/ >/dev/null \
+                && docker exec titkul-site-mamnon curl -fsS http://127.0.0.1:3002/ >/dev/null \
                 && [ "$(docker inspect -f '{{.State.Running}}' titkul-social-worker 2>/dev/null || echo false)" = "true" ] \
                 && [ "$(docker inspect -f '{{.State.Running}}' titkul-social-worker-tiktok 2>/dev/null || echo false)" = "true" ]; then
-                echo "Web chính, Sota API & both social workers (social_worker + social_worker_tiktok) are up!"
+                echo "Web chính, Web Mầm non, Sota API & both social workers are up!"
                 healthy_ok=1
                 break
               fi

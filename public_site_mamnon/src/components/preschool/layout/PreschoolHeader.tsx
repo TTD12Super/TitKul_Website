@@ -112,7 +112,10 @@ export function PreschoolHeader() {
         >
           {/* Official TITKUL Brand Logo + Colorful "Mầm non" Sticker Badge (Section 9.1) */}
           <a
-            href={process.env.NEXT_PUBLIC_TITKUL_MAIN_URL || "http://127.0.0.1:3001/"}
+            href={
+              process.env.NEXT_PUBLIC_TITKUL_MAIN_URL ||
+              (process.env.NODE_ENV === "production" ? "https://titkul.vn/" : "http://127.0.0.1:3001/")
+            }
             aria-label="TITKUL, về trang chủ website chính"
             className="group flex items-center gap-2 sm:gap-2.5 shrink-0 focus-visible:outline-none rounded-2xl"
           >

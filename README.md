@@ -119,7 +119,7 @@ cd public_site_phothong && npm install && npm run build && npm run start
 
 ## 5. Chạy bằng Docker Compose & Pipeline CI/CD (GitHub Actions)
 
-Mặc định (Giai đoạn 1), cấu hình Docker Compose và CI/CD được tối ưu để **chỉ khởi chạy Website TITKUL Chính (`titkul.vn`) + Hệ thống Sota** (`mariadb`, `sota_api` + giao diện `/sota/`, `social_worker` cho Facebook/Zalo/tác vụ chung, `social_worker_tiktok` chuyên trách TikTok, `public_site_api`, `public_site_react` và `nginx`). Hai website vệ tinh (`public_site_mamnon`, `public_site_phothong`) đã có sẵn `Dockerfile` nhưng được giữ ở chế độ chờ (`profiles: ["mamnon"]`, `profiles: ["phothong"]`), không tốn tài nguyên server cho tới khi triển khai Giai đoạn 2.
+Mặc định (Giai đoạn 1), cấu hình Docker Compose và CI/CD khởi chạy đầy đủ **Website TITKUL Chính (`titkul.vn`) + Website TITKUL Mầm non (`mamnon.titkul.vn`, hoặc bất kỳ domain nào khai báo trong `MAMNON_DOMAIN`) + Hệ thống Sota** (`mariadb`, `sota_api` + giao diện `/sota/`, `social_worker` cho Facebook/Zalo/tác vụ chung, `social_worker_tiktok` chuyên trách TikTok, `public_site_api`, `public_site_react`, `public_site_mamnon` và `nginx`). Riêng website Phổ thông (`public_site_phothong`) đã có sẵn `Dockerfile` nhưng được giữ ở chế độ chờ (`profiles: ["phothong"]`) cho tới khi triển khai Giai đoạn 2.
 
 ### Khởi chạy Website Chính + Sota bằng Docker Compose
 

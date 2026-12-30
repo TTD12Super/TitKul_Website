@@ -1,5 +1,5 @@
 # =============================================================================
-# Production Override (Phase 1: Website TITKUL Chính + Hệ thống Sota)
+# Production Override (Phase 1: Website TITKUL Chính + Website Mầm non + Hệ thống Sota)
 # Uses Pre-built Images from GitHub Container Registry (GHCR)
 # Run on VPS via CI/CD:
 #   docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml pull
@@ -23,4 +23,8 @@ services:
 
   public_site_react:
     image: ${GHCR_IMAGE_PREFIX:-ghcr.io/titkul-jsc/titkulvn}/public-site-react:${IMAGE_TAG:-latest}
+    build: !reset null
+
+  public_site_mamnon:
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/titkul-jsc/titkulvn}/public-site-mamnon:${IMAGE_TAG:-latest}
     build: !reset null

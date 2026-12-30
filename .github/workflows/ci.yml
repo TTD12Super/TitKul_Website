@@ -186,12 +186,41 @@ jobs:
           npm run build
 
   # ===========================================================================
-  # 4. Docker Compose Validation & Phase 1 Container Image Builds (Web chính + Sota)
+  # 3b. Website TITKUL Mầm non (`public_site_mamnon`) — Typecheck, Unit Test & Build
+  # ===========================================================================
+  mamnon-public-site:
+    name: Website Mầm non (public_site_mamnon)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: public_site_mamnon/package-lock.json
+
+      - name: Install, Typecheck, Unit Test & Production Build
+        working-directory: public_site_mamnon
+        env:
+          PUBLIC_SITE_URL: https://mamnon.titkul.vn
+          PUBLIC_SITE_API_URL: http://127.0.0.1:8102
+          NEXT_PUBLIC_TITKUL_MAIN_URL: https://titkul.vn
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
+  # ===========================================================================
+  # 4. Docker Compose Validation & Phase 1 Container Image Builds (Web chính + Mầm non + Sota)
   # ===========================================================================
   docker-build-smoke:
     name: Docker Build (${{ matrix.name }})
     runs-on: ubuntu-latest
-    needs: [backend-tests, sota-admin-build, main-public-site]
+    needs: [backend-tests, sota-admin-build, main-public-site, mamnon-public-site]
     strategy:
       fail-fast: false
       matrix:
@@ -202,6 +231,8 @@ jobs:
             dockerfile: public_site_api/Dockerfile
           - name: public-site-react
             dockerfile: public_site_react/Dockerfile
+          - name: public-site-mamnon
+            dockerfile: public_site_mamnon/Dockerfile
 
     steps:
       - name: Checkout repository
@@ -214,8 +245,11 @@ jobs:
           docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml config --quiet
           docker compose --env-file .env.docker config --services | grep -qx "social_worker"
           docker compose --env-file .env.docker config --services | grep -qx "social_worker_tiktok"
+          docker compose --env-file .env.docker config --services | grep -qx "public_site_mamnon"
           IMAGE_TAG=sha-ci-check docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml config \
             | grep -c "sota-api:sha-ci-check" | grep -qx "3"
+          IMAGE_TAG=sha-ci-check docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.prod.yml config \
+            | grep -c "public-site-mamnon:sha-ci-check" | grep -qx "1"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
