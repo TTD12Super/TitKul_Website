@@ -89,7 +89,8 @@ from thumb_service import (
     thumb_singleflight_lock,
     write_cached_thumb_bytes,
 )
-from module_config import NEWS_CONFIG, PRODUCT_CONFIG, SEOPAGE_CONFIG, build_admin_module_config
+from module_config import GUIDE_AUDIENCES, GUIDE_SITE_TYPES, NEWS_CONFIG, PRODUCT_CONFIG, PUBLIC_SITE_CODES, SEOPAGE_CONFIG, STATIC_CONFIG, build_admin_module_config
+from rich_html import decode_legacy_entity_html, normalize_cke_html
 from social_publishing import create_social_publishing_router
 from social_security import register_social_exception_handlers
 
@@ -780,10 +781,84 @@ def json_safe(value: Any) -> Any:
     return value
 
 
+_RICH_HTML_READ_RESOURCES = frozenset(
+    {
+        "news",
+        "product",
+        "static",
+        "seopage",
+        "news_list",
+        "news_cat",
+        "news_item",
+        "news_sub",
+        "product_list",
+        "product_cat",
+        "product_item",
+        "product_sub",
+        "product_brand",
+    }
+)
+_RICH_HTML_COLUMNS = ("noidungvi", "noidungen", "motavi", "motaen", "motanganvi", "motanganen")
+
+
 def scrub_row(resource: str, row: dict[str, Any]) -> dict[str, Any]:
     if resource == "user" or resource == "member":
         return {key: value for key, value in row.items() if key not in SENSITIVE_FIELDS and key != "quyen"}
+    if resource in _RICH_HTML_READ_RESOURCES:
+        out: dict[str, Any] | None = None
+        for col in _RICH_HTML_COLUMNS:
+            val = row.get(col)
+            if isinstance(val, str) and "&" in val:
+                decoded = decode_legacy_entity_html(val)
+                if decoded != val:
+                    if out is None:
+                        out = dict(row)
+                    out[col] = decoded
+        if out is not None:
+            return out
     return row
+
+
+def normalize_cke_fields_for_write(resource: str, type_value: str, data: dict[str, Any]) -> None:
+    """Normalize CKEditor-enabled rich HTML fields (matching old PHP Sota CKEditor 4)."""
+    noidung_cke = False
+    mota_cke = False
+    motangan_cke = False
+    if resource == "news":
+        cfg = NEWS_CONFIG.get(type_value, {})
+        noidung_cke = bool(cfg.get("noidung_cke"))
+        mota_cke = bool(cfg.get("mota_cke"))
+        motangan_cke = bool(cfg.get("motangan_cke"))
+    elif resource == "product":
+        cfg = PRODUCT_CONFIG.get(type_value, {})
+        noidung_cke = bool(cfg.get("noidung_cke"))
+        mota_cke = bool(cfg.get("mota_cke"))
+        motangan_cke = bool(cfg.get("motangan_cke"))
+    elif resource == "static":
+        cfg = STATIC_CONFIG.get(type_value, {})
+        noidung_cke = bool(cfg.get("noidung_cke"))
+        mota_cke = bool(cfg.get("mota_cke"))
+    elif resource == "seopage":
+        cfg = SEOPAGE_CONFIG.get(type_value, {})
+        noidung_cke = bool(cfg.get("noidung_cke"))
+        mota_cke = bool(cfg.get("mota_cke"))
+    elif "_" in resource and resource.split("_", 1)[0] in {"product", "news"}:
+        prefix, suffix = resource.split("_", 1)
+        parent_cfg = (PRODUCT_CONFIG if prefix == "product" else NEWS_CONFIG).get(type_value, {})
+        noidung_cke = bool(parent_cfg.get(f"noidung_cke_{suffix}"))
+        mota_cke = bool(parent_cfg.get(f"mota_cke_{suffix}"))
+
+    groups: list[tuple[bool, tuple[str, ...]]] = [
+        (noidung_cke, ("noidungvi", "noidungen")),
+        (mota_cke, ("motavi", "motaen")),
+        (motangan_cke, ("motanganvi", "motanganen")),
+    ]
+    for enabled, cols in groups:
+        if not enabled:
+            continue
+        for col in cols:
+            if col in data and isinstance(data[col], str):
+                data[col] = normalize_cke_html(data[col])
 
 
 def encode_token(user_id: int, username: str, role: int, session_key: str) -> str:
@@ -3292,6 +3367,26 @@ class ContentSavePayload(BaseModel):
     rating_floor: int | None = Field(default=None, ge=2, le=5)
 
 
+def normalize_public_sites(raw: Any) -> str:
+    """Validate the websites a news / case study is published to.
+
+    Accepts a list or comma string, keeps the canonical order, and requires at least one site.
+    """
+    if isinstance(raw, str):
+        parts = [p.strip().lower() for p in raw.split(",")]
+    elif isinstance(raw, (list, tuple)):
+        parts = [str(p).strip().lower() for p in raw]
+    else:
+        raise HTTPException(status_code=400, detail="Danh sách website không hợp lệ")
+    chosen = {p for p in parts if p}
+    unknown = chosen - set(PUBLIC_SITE_CODES)
+    if unknown:
+        raise HTTPException(status_code=400, detail="Website không hợp lệ: " + ", ".join(sorted(unknown)))
+    if not chosen:
+        raise HTTPException(status_code=400, detail="Vui lòng chọn ít nhất một website để đăng")
+    return ",".join(code for code in PUBLIC_SITE_CODES if code in chosen)
+
+
 def prepare_data(data: dict[str, Any], columns: list[str], blocked: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
     unknown = set(data) - set(columns)
     if unknown:
@@ -3377,7 +3472,7 @@ def get_singleton_content(
         else:
             raise HTTPException(status_code=409, detail="Bảng cấu hình thiếu trường type")
         row = cur.fetchone()
-    return {"item": json_safe(row)} if row else {"item": None}
+    return {"item": json_safe(scrub_row(resource, row))} if row else {"item": None}
 
 
 @app.put("/api/content/singleton/{resource}")
@@ -3400,6 +3495,7 @@ def save_singleton_content(
         data = prepare_data(dict(payload.data), columns, {primary, "type", *SENSITIVE_FIELDS})
         if resource in {"static", "seopage"}:
             validate_upload_references(resource, data)
+            normalize_cke_fields_for_write(resource, type, data)
         if resource in {"static", "seopage"}:
             if "type" not in columns or not type:
                 raise HTTPException(status_code=400, detail="type là bắt buộc cho trang nội dung")
@@ -3490,6 +3586,7 @@ def _list_typed_records(
     positive_filters: tuple[tuple[str, int | None], ...],
     flag_filters: tuple[tuple[str, int | None], ...],
     schema_error_detail: str,
+    site: str | None = None,
 ) -> dict[str, Any]:
     table = table_name(resource)
     with connection() as conn, conn.cursor() as cur:
@@ -3499,6 +3596,11 @@ def _list_typed_records(
             raise HTTPException(status_code=409, detail=schema_error_detail)
         clauses: list[str] = ["type=%s"]
         params: list[Any] = [type_value]
+        if site:
+            if site not in PUBLIC_SITE_CODES or "sites" not in column_set:
+                raise HTTPException(status_code=400, detail="Bộ lọc website không hợp lệ")
+            clauses.append("FIND_IN_SET(%s, REPLACE(`sites`, ' ', ''))")
+            params.append(site)
         for col, val in positive_filters:
             if val is not None and val > 0:
                 if col not in column_set:
@@ -3530,6 +3632,179 @@ def _list_typed_records(
     return {"items": json_safe(rows), "page": page, "page_size": page_size, "total": total}
 
 
+class DedicatedContentDeleteRequest(BaseModel):
+    ids: list[int] = Field(..., min_length=1, max_length=200)
+
+
+# ============================================================================
+# Dedicated Sota REST API for TITKUL Mầm non Case Studies (`case-study-mamnon`)
+# Registered BEFORE `/api/content/{resource}` so static route takes precedence!
+# ============================================================================
+@app.get("/api/content/case-study-mamnon")
+def list_mamnon_case_studies(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    keyword: str | None = Query(None, max_length=200),
+    hienthi: int | None = Query(None, ge=0, le=1),
+    noibat: int | None = Query(None, ge=0, le=1),
+    _: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _list_typed_records(
+        resource="news",
+        type_value="case-study-mamnon",
+        page=page,
+        page_size=page_size,
+        keyword=keyword,
+        site=None,
+        positive_filters=(),
+        flag_filters=(("hienthi", hienthi), ("noibat", noibat)),
+        schema_error_detail="Bảng nội dung thiếu trường khóa hoặc type",
+    )
+
+
+@app.get("/api/content/case-study-mamnon/{record_id}")
+def get_mamnon_case_study(
+    record_id: int,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    return get_content_record("news", record_id, type="case-study-mamnon", _=user)
+
+
+@app.post("/api/content/case-study-mamnon", status_code=201)
+def create_mamnon_case_study(
+    payload: ContentSavePayload,
+    _: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    return save_content_row("news", "case-study-mamnon", payload)
+
+
+@app.patch("/api/content/case-study-mamnon/sort")
+def sort_mamnon_case_studies(
+    payload: GalleryIDsPayload,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    return sort_content_records("news", payload, type="case-study-mamnon", _=user)
+
+
+@app.patch("/api/content/case-study-mamnon/{record_id}")
+def update_mamnon_case_study(
+    record_id: int,
+    payload: ContentSavePayload,
+    _: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    return save_content_row("news", "case-study-mamnon", payload, record_id)
+
+
+@app.post("/api/content/case-study-mamnon/{record_id}/copy", status_code=201)
+def copy_mamnon_case_study(
+    record_id: int,
+    copy_image: bool = False,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    return copy_content_record("news", record_id, type="case-study-mamnon", copy_image=copy_image, _=user)
+
+
+@app.delete("/api/content/case-study-mamnon/{record_id}")
+def delete_mamnon_case_study(
+    record_id: int,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    return delete_content_record("news", record_id, type="case-study-mamnon", _=user)
+
+
+@app.delete("/api/content/case-study-mamnon")
+def bulk_delete_mamnon_case_studies(
+    payload: DedicatedContentDeleteRequest,
+    _: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    deleted, files_removed = delete_content_rows("news", sorted(set(payload.ids)), "case-study-mamnon")
+    return {"deleted": deleted, "files_removed": files_removed}
+
+
+# ============================================================================
+# Dedicated Sota REST API for TITKUL Phổ thông Case Studies (`case-study-phothong`)
+# ============================================================================
+@app.get("/api/content/case-study-phothong")
+def list_phothong_case_studies(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    keyword: str | None = Query(None, max_length=200),
+    hienthi: int | None = Query(None, ge=0, le=1),
+    noibat: int | None = Query(None, ge=0, le=1),
+    _: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _list_typed_records(
+        resource="news",
+        type_value="case-study-phothong",
+        page=page,
+        page_size=page_size,
+        keyword=keyword,
+        site=None,
+        positive_filters=(),
+        flag_filters=(("hienthi", hienthi), ("noibat", noibat)),
+        schema_error_detail="Bảng nội dung thiếu trường khóa hoặc type",
+    )
+
+
+@app.get("/api/content/case-study-phothong/{record_id}")
+def get_phothong_case_study(
+    record_id: int,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    return get_content_record("news", record_id, type="case-study-phothong", _=user)
+
+
+@app.post("/api/content/case-study-phothong", status_code=201)
+def create_phothong_case_study(
+    payload: ContentSavePayload,
+    _: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    return save_content_row("news", "case-study-phothong", payload)
+
+
+@app.patch("/api/content/case-study-phothong/sort")
+def sort_phothong_case_studies(
+    payload: GalleryIDsPayload,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    return sort_content_records("news", payload, type="case-study-phothong", _=user)
+
+
+@app.patch("/api/content/case-study-phothong/{record_id}")
+def update_phothong_case_study(
+    record_id: int,
+    payload: ContentSavePayload,
+    _: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    return save_content_row("news", "case-study-phothong", payload, record_id)
+
+
+@app.post("/api/content/case-study-phothong/{record_id}/copy", status_code=201)
+def copy_phothong_case_study(
+    record_id: int,
+    copy_image: bool = False,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    return copy_content_record("news", record_id, type="case-study-phothong", copy_image=copy_image, _=user)
+
+
+@app.delete("/api/content/case-study-phothong/{record_id}")
+def delete_phothong_case_study(
+    record_id: int,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    return delete_content_record("news", record_id, type="case-study-phothong", _=user)
+
+
+@app.delete("/api/content/case-study-phothong")
+def bulk_delete_phothong_case_studies(
+    payload: DedicatedContentDeleteRequest,
+    _: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    deleted, files_removed = delete_content_rows("news", sorted(set(payload.ids)), "case-study-phothong")
+    return {"deleted": deleted, "files_removed": files_removed}
+
+
 @app.get("/api/content/{resource}")
 def list_content_records(
     resource: str,
@@ -3544,6 +3819,7 @@ def list_content_records(
     id_brand: int | None = Query(None, ge=0),
     hienthi: int | None = Query(None, ge=0, le=1),
     noibat: int | None = Query(None, ge=0, le=1),
+    site: str | None = Query(None, max_length=20),
     _: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     resource = resource.removeprefix("table_")
@@ -3555,6 +3831,7 @@ def list_content_records(
         page=page,
         page_size=page_size,
         keyword=keyword,
+        site=(site or "").strip() or None,
         positive_filters=(
             ("id_list", id_list),
             ("id_cat", id_cat),
@@ -3723,6 +4000,39 @@ def copy_content_record(
     return {"id": new_id, "copied_from": record_id, "gallery_copied": copied_gallery, "success": True}
 
 
+def validate_site_guide_fields(type_value: str, data: dict[str, Any], columns: set[str] | list[str], *, creating: bool) -> None:
+    """Validate a per-website HDSD row (`guide-main`, `guide-mamnon`, `guide-phothong`)."""
+    meta = GUIDE_SITE_TYPES[type_value]
+    if "diachi" in data or creating:
+        product = str(data.get("diachi") or "").strip().lower()
+        if product not in meta["products"]:
+            raise HTTPException(status_code=400, detail="Vui lòng chọn sản phẩm hợp lệ cho tài liệu HDSD")
+        data["diachi"] = product
+    if "nghenghiep" in data or creating:
+        audience = str(data.get("nghenghiep") or "").strip() or "Tài liệu chung"
+        if audience not in GUIDE_AUDIENCES:
+            raise HTTPException(status_code=400, detail="Đối tượng sử dụng không hợp lệ")
+        data["nghenghiep"] = audience
+    if "link" in data:
+        link = str(data.get("link") or "").strip()
+        if link and not re.match(r"^https?://", link, re.IGNORECASE):
+            raise HTTPException(status_code=400, detail="Liên kết tài liệu phải bắt đầu bằng http:// hoặc https://")
+        data["link"] = link[:500]
+    if "video" in data:
+        filename = str(data.get("video") or "").strip()
+        if filename and (
+            filename != Path(filename).name
+            or filename.startswith(".")
+            or Path(filename).suffix.lower() != ".pdf"
+        ):
+            raise HTTPException(status_code=400, detail="Tệp tải lên cho HDSD phải là file PDF")
+        data["video"] = filename
+    if creating and not (data.get("link") or data.get("video")):
+        raise HTTPException(status_code=400, detail="Cần tải lên tệp PDF hoặc nhập liên kết tài liệu/video")
+    if "sites" in columns:
+        data["sites"] = meta["site"]
+
+
 def save_content_row(
     resource: str,
     type_value: str,
@@ -3732,8 +4042,11 @@ def save_content_row(
     resource = resource.removeprefix("table_")
     if resource not in {"product", "news"}:
         raise HTTPException(status_code=404, detail="Chỉ hỗ trợ lưu sản phẩm hoặc tin tức")
-    if payload.gallery_hash and not re.fullmatch(r"[A-Za-z0-9_-]{10,128}", payload.gallery_hash):
-        raise HTTPException(status_code=400, detail="gallery_hash không hợp lệ")
+    normalized_gallery_hash: str | None = None
+    if payload.gallery_hash:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{10,128}", payload.gallery_hash):
+            raise HTTPException(status_code=400, detail="gallery_hash không hợp lệ")
+        normalized_gallery_hash = normalize_gallery_draft_hash(payload.gallery_hash)
     table = table_name(resource)
     now = int(time.time())
     files_to_remove: list[tuple[str, str]] = []
@@ -3743,6 +4056,29 @@ def save_content_row(
             raise HTTPException(status_code=409, detail="Bảng nội dung thiếu trường khóa hoặc type")
         data = prepare_data(dict(payload.data), columns, {primary, "type", *SENSITIVE_FIELDS})
         validate_upload_references(resource, data)
+        normalize_cke_fields_for_write(resource, type_value, data)
+        dedicated_case_study_sites = {
+            "case-study": "main",
+            "case-study-mamnon": "mamnon",
+            "case-study-phothong": "phothong",
+        }
+        if resource == "news" and type_value in dedicated_case_study_sites:
+            pinned_site = dedicated_case_study_sites[type_value]
+            if type_value == "case-study" and "sites" in data:
+                norm_sites = normalize_public_sites(data["sites"])
+                if any(s != "main" for s in norm_sites.split(",") if s):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Case Study Mầm non và Phổ thông sử dụng API riêng (/api/content/case-study-mamnon, /api/content/case-study-phothong), không nhập chung với Case Study web chính",
+                    )
+            if "sites" in columns:
+                data["sites"] = pinned_site
+            else:
+                data.pop("sites", None)
+        elif "sites" in data:
+            data["sites"] = normalize_public_sites(data["sites"])
+        if resource == "news" and type_value in GUIDE_SITE_TYPES:
+            validate_site_guide_fields(type_value, data, columns, creating=record_id is None)
         data["type"] = type_value
         if record_id is None:
             if "ngaytao" in columns:
@@ -3810,7 +4146,7 @@ def save_content_row(
                     [seo[key] for key in keys],
                 )
 
-        if payload.gallery_hash:
+        if normalized_gallery_hash:
             gallery_table = table_name("gallery")
             gallery_columns, _ = table_columns(conn, gallery_table)
             required = {"hash", "id_photo", "com", "type", "kind"}
@@ -3819,7 +4155,7 @@ def save_content_row(
             cur.execute(
                 f"UPDATE `{gallery_table}` SET hash='',id_photo=%s "
                 "WHERE id_photo=0 AND hash=%s AND com=%s AND type=%s AND kind='man'",
-                (saved_id, payload.gallery_hash, resource, type_value),
+                (saved_id, normalized_gallery_hash, resource, type_value),
             )
         conn.commit()
     remove_unreferenced_uploads(files_to_remove)
@@ -3958,8 +4294,11 @@ def save_catalog_row(
         raise HTTPException(status_code=404, detail="Không hỗ trợ lưu danh mục này")
     action = TAXONOMY_DELETE_ACTIONS[resource]
     component = "product" if resource.startswith("product_") else "news"
-    if payload.gallery_hash and (action != "man_list" or not re.fullmatch(r"[A-Za-z0-9_-]{10,128}", payload.gallery_hash)):
-        raise HTTPException(status_code=400, detail="gallery_hash không hợp lệ cho danh mục này")
+    normalized_gallery_hash: str | None = None
+    if payload.gallery_hash:
+        if action != "man_list" or not re.fullmatch(r"[A-Za-z0-9_-]{10,128}", payload.gallery_hash):
+            raise HTTPException(status_code=400, detail="gallery_hash không hợp lệ cho danh mục này")
+        normalized_gallery_hash = normalize_gallery_draft_hash(payload.gallery_hash)
     table = table_name(resource)
     default_bucket = "color" if resource == "product_mau" else component
     now = int(time.time())
@@ -3970,6 +4309,7 @@ def save_catalog_row(
             raise HTTPException(status_code=409, detail="Bảng danh mục thiếu khóa hoặc type")
         data = prepare_data(dict(payload.data), columns, {primary, "type", *SENSITIVE_FIELDS})
         validate_upload_references(resource, data, default_bucket)
+        normalize_cke_fields_for_write(resource, type_value, data)
         data["type"] = type_value
         if record_id is None:
             if "ngaytao" in columns:
@@ -4025,7 +4365,7 @@ def save_catalog_row(
                     [seo[key] for key in keys],
                 )
 
-        if payload.gallery_hash:
+        if normalized_gallery_hash:
             gallery_table = table_name("gallery")
             gallery_columns, _ = table_columns(conn, gallery_table)
             if not {"hash", "id_photo", "com", "type", "kind"}.issubset(gallery_columns):
@@ -4033,7 +4373,7 @@ def save_catalog_row(
             cur.execute(
                 f"UPDATE `{gallery_table}` SET hash='',id_photo=%s "
                 "WHERE id_photo=0 AND hash=%s AND com=%s AND type=%s AND kind=%s",
-                (saved_id, payload.gallery_hash, component, type_value, action),
+                (saved_id, normalized_gallery_hash, component, type_value, action),
             )
         conn.commit()
     remove_unreferenced_uploads(files_to_remove)
@@ -4289,6 +4629,24 @@ def bulk_delete_content(
     return {"deleted": deleted, "files_removed": files_removed}
 
 
+GALLERY_HASH_COLUMN_MAX = 20
+
+
+def normalize_gallery_draft_hash(draft_hash: str) -> str:
+    """Ensure draft gallery hashes always fit `table_gallery.hash` (`varchar(20)`).
+
+    Tokens <= 20 chars are preserved verbatim; longer tokens (21..128 chars, e.g. legacy
+    30-char `draft_<24hex>` client tokens) are deterministically folded to 20 chars so
+    upload, list, patch, delete, and `gallery_hash` commit all resolve to the same key.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9_-]{10,128}", draft_hash):
+        raise HTTPException(status_code=400, detail="hash ảnh tạm không hợp lệ")
+    if len(draft_hash) <= GALLERY_HASH_COLUMN_MAX:
+        return draft_hash
+    digest = hashlib.sha256(draft_hash.encode("utf-8")).hexdigest()[: GALLERY_HASH_COLUMN_MAX - 2]
+    return f"h_{digest}"
+
+
 def gallery_scope(
     com: str,
     kind: str,
@@ -4302,9 +4660,16 @@ def gallery_scope(
     if kind not in {"man", "man_list", "photo_multi"}:
         raise HTTPException(status_code=400, detail="Loại gallery không được hỗ trợ")
     if draft_hash:
-        if parent_id is not None or not re.fullmatch(r"[A-Za-z0-9_-]{10,128}", draft_hash):
+        if parent_id is not None:
             raise HTTPException(status_code=400, detail="hash ảnh tạm không hợp lệ")
-        return {"id_photo": 0, "hash": draft_hash, "com": com, "type": type_value, "kind": kind, "val": val}
+        return {
+            "id_photo": 0,
+            "hash": normalize_gallery_draft_hash(draft_hash),
+            "com": com,
+            "type": type_value,
+            "kind": kind,
+            "val": val,
+        }
     if parent_id is None or parent_id < 0:
         raise HTTPException(status_code=400, detail="Cần parent_id hợp lệ hoặc hash ảnh tạm")
     if parent_id == 0:
@@ -5005,8 +5370,10 @@ class SMTPSettingsRequest(BaseModel):
 
 
 class SafeGeneratedHTMLParser(HTMLParser):
-    ALLOWED_TAGS = frozenset({"h2", "h3", "p", "ul", "ol", "li", "strong", "em", "b", "i", "br", "a", "blockquote"})
-    VOID_TAGS = frozenset({"br"})
+    ALLOWED_TAGS = frozenset(
+        {"article", "section", "h2", "h3", "h4", "h5", "h6", "p", "ul", "ol", "li", "strong", "em", "b", "i", "u", "br", "hr", "a", "blockquote"}
+    )
+    VOID_TAGS = frozenset({"br", "hr"})
     DROPPED_CONTENT_TAGS = frozenset({"script", "style", "iframe", "object", "embed", "svg", "math", "template"})
 
     def __init__(self) -> None:
@@ -5074,7 +5441,7 @@ def sanitize_generated_html(value: str) -> str:
     parser = SafeGeneratedHTMLParser()
     parser.feed(value)
     parser.close()
-    return parser.finish()
+    return normalize_cke_html(parser.finish())
 
 
 def ai_prompt(payload: AIRequest) -> str:
@@ -5289,19 +5656,31 @@ MEDIA_BUCKET_EXTENSIONS = {
 MAX_MEDIA_BYTES = 25 * 1024 * 1024
 
 
+def _detect_raster_image_suffix(content: bytes) -> str | None:
+    if content.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if content.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif"
+    if len(content) >= 12 and content.startswith(b"RIFF") and content[8:12] == b"WEBP":
+        return ".webp"
+    return None
+
+
 def validate_media_bytes(filename: str, content: bytes) -> str:
     suffix = Path(filename).suffix.lower()
+    if suffix in {".jfif", ".jpe"}:
+        suffix = ".jpg"
     if suffix not in MEDIA_EXTENSIONS or not content:
         raise HTTPException(status_code=415, detail="Định dạng hoặc nội dung tệp không được hỗ trợ")
     valid = False
-    if suffix in {".jpg", ".jpeg"}:
-        valid = content.startswith(b"\xff\xd8\xff")
-    elif suffix == ".png":
-        valid = content.startswith(b"\x89PNG\r\n\x1a\n")
-    elif suffix == ".gif":
-        valid = content.startswith((b"GIF87a", b"GIF89a"))
-    elif suffix == ".webp":
-        valid = content.startswith(b"RIFF") and content[8:12] == b"WEBP"
+    if suffix in {".jpg", ".jpeg", ".png", ".gif", ".webp"}:
+        detected = _detect_raster_image_suffix(content)
+        if detected is not None:
+            valid = True
+            if not (suffix == ".jpeg" and detected == ".jpg"):
+                suffix = detected
     elif suffix == ".pdf":
         valid = content.startswith(b"%PDF-")
     elif suffix == ".mp4":

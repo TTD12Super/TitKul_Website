@@ -307,6 +307,19 @@ class SocialActivityMonitorTests(unittest.TestCase):
                 self.assertEqual(fb_body["totals"]["posts_count"], 1)
                 self.assertEqual(fb_body["totals"]["reactions_breakdown"]["love"], 5)
 
+                # Filter to TikTok only -> verify channel overview & accounts metadata
+                tt_only = asyncio.run(_req(test_app, "GET", "/api/admin/social/activity-monitor?days=14&platform=tiktok"))
+                self.assertEqual(tt_only.status_code, 200)
+                tt_body = tt_only.json()
+                self.assertEqual(tt_body["totals"]["views"], 1200)
+                self.assertEqual(tt_body["totals"]["reactions"], 80)
+                self.assertEqual(tt_body["totals"]["engagements"], 92)
+                tt_acc = [a for a in tt_body["accounts"] if a["platform"] == "tiktok"][0]
+                self.assertEqual(tt_acc["followers"], 500)
+                self.assertEqual(tt_acc["fans_or_likes"], 2400)
+                self.assertEqual(tt_acc["all_posts_count"], 1)
+                self.assertEqual(tt_acc["missing_scopes"], [])
+
                 # Invalid platform filter returns 422
                 bad_plat = asyncio.run(_req(test_app, "GET", "/api/admin/social/activity-monitor?platform=myspace"))
                 self.assertEqual(bad_plat.status_code, 422)

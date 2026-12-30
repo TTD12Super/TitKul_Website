@@ -26,6 +26,7 @@ export function AuthenticatedImage({
   spec = "240x200x1",
   alt = "",
   className = "",
+  onLoad,
 }: {
   src?: string;
   bucket?: string;
@@ -33,6 +34,7 @@ export function AuthenticatedImage({
   spec?: string;
   alt?: string;
   className?: string;
+  onLoad?: (e: React.SyntheticEvent<HTMLImageElement>) => void;
 }) {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -89,6 +91,7 @@ export function AuthenticatedImage({
         src={blobUrl}
         alt={alt}
         className={className}
+        onLoad={onLoad}
         onError={() => setFailed(true)}
       />
     );
@@ -100,6 +103,7 @@ export function AuthenticatedImage({
       alt={alt}
       loading="lazy"
       className={className}
+      onLoad={onLoad}
       onError={() => setFailed(true)}
     />
   );

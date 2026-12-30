@@ -43,14 +43,101 @@ interface CategoryOption {
 }
 
 function makeDraftHash(): string {
-  const arr = new Uint8Array(12);
+  const arr = new Uint8Array(8);
   crypto.getRandomValues(arr);
   return (
-    "draft_" +
+    "d_" +
     Array.from(arr)
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("")
   );
+}
+
+/* ----------------------------------------------------------------------------
+ * Multi-site publishing (news / case study → website chính, Mầm non, Phổ thông)
+ * -------------------------------------------------------------------------- */
+const PUBLIC_SITE_SHORT_LABELS: Record<string, string> = {
+  main: "Web chính",
+  mamnon: "Mầm non",
+  phothong: "Phổ thông",
+};
+
+function parsePublicSites(raw: unknown): string[] {
+  const text = typeof raw === "string" ? raw : Array.isArray(raw) ? raw.join(",") : "";
+  const seen = new Set<string>();
+  for (const part of text.split(",")) {
+    const code = part.trim().toLowerCase();
+    if (code) seen.add(code);
+  }
+  // Rows created before the multi-site migration belong to the main site.
+  if (raw === undefined || raw === null) seen.add("main");
+  return Array.from(seen);
+}
+
+function PublicSitesPicker({
+  sites,
+  value,
+  onChange,
+}: {
+  sites: Array<{ code: string; label: string }>;
+  value: string[];
+  onChange: (next: string[]) => void;
+}) {
+  const allCodes = sites.map((s) => s.code);
+  const allChecked = allCodes.every((c) => value.includes(c));
+  const toggle = (code: string) => {
+    const next = value.includes(code) ? value.filter((c) => c !== code) : [...value, code];
+    onChange(allCodes.filter((c) => next.includes(c)));
+  };
+  return (
+    <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 space-y-2">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-bold text-slate-800">Đăng lên website</span>
+        <button
+          type="button"
+          onClick={() => onChange(allChecked ? [] : allCodes)}
+          className="text-[11px] font-bold text-[#1267CC] hover:underline"
+        >
+          {allChecked ? "Bỏ chọn tất cả" : `Chọn cả ${allCodes.length} web`}
+        </button>
+      </div>
+      {sites.map((s) => (
+        <label key={s.code} className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={value.includes(s.code)}
+            onChange={() => toggle(s.code)}
+            className="h-4 w-4 rounded border-slate-300 text-[#1267CC]"
+          />
+          {s.label}
+        </label>
+      ))}
+      {value.length === 0 && (
+        <p className="text-[11px] font-semibold text-rose-600">Chọn ít nhất một website để đăng.</p>
+      )}
+    </div>
+  );
+}
+
+function filterAllowedPublicSites(
+  allSites: Array<{ code: string; label: string }> | undefined,
+  allowed?: string[]
+): Array<{ code: string; label: string }> {
+  const list = allSites ?? [];
+  if (!allowed || allowed.length === 0) return list;
+  return list.filter((s) => allowed.includes(s.code));
+}
+
+function resolveContentApiBase(
+  cleanRes: "product" | "news",
+  typeCfg?: ContentTypeConfig
+): { basePath: string; dedicated: boolean } {
+  const defaultBase = `/api/content/${cleanRes}`;
+  const custom = typeCfg?.api_base?.trim();
+  if (custom && custom !== defaultBase) {
+    return { basePath: custom, dedicated: true };
+  }
+  return { basePath: defaultBase, dedicated: false };
 }
 
 /* ============================================================================
@@ -68,6 +155,12 @@ export function ContentListPage() {
   const cleanRes = resource === "product" ? "product" : "news";
   const typeCfg: ContentTypeConfig | undefined =
     config?.modules?.[cleanRes]?.[type];
+  const { basePath: contentApiBase, dedicated: isDedicatedApi } =
+    resolveContentApiBase(cleanRes, typeCfg);
+  const selectableSites = filterAllowedPublicSites(
+    config?.public_sites,
+    typeCfg?.allowed_sites
+  );
 
   const [items, setItems] = useState<Array<Record<string, unknown>>>([]);
   const [total, setTotal] = useState(0);
@@ -78,6 +171,7 @@ export function ContentListPage() {
   const [idList, setIdList] = useState<number>(0);
   const [idCat, setIdCat] = useState<number>(0);
   const [hienthiFilter, setHienthiFilter] = useState<string>("");
+  const [siteFilter, setSiteFilter] = useState<string>("");
   const [listOptions, setListOptions] = useState<CategoryOption[]>([]);
   const [catOptions, setCatOptions] = useState<CategoryOption[]>([]);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
@@ -97,6 +191,7 @@ export function ContentListPage() {
     setIdList(0);
     setIdCat(0);
     setHienthiFilter("");
+    setSiteFilter("");
     setSelectedIds([]);
   }, [cleanRes, type]);
 
@@ -138,19 +233,20 @@ export function ContentListPage() {
     setLoading(true);
     try {
       const qs = new URLSearchParams({
-        type,
         page: String(page),
         page_size: String(pageSize),
       });
+      if (!isDedicatedApi) qs.set("type", type);
       if (keyword) qs.set("keyword", keyword);
       if (idList > 0) qs.set("id_list", String(idList));
       if (idCat > 0) qs.set("id_cat", String(idCat));
       if (hienthiFilter !== "") qs.set("hienthi", hienthiFilter);
+      if (siteFilter && typeCfg?.sites) qs.set("site", siteFilter);
 
       const res = await apiFetch<{
         items: Array<Record<string, unknown>>;
         total: number;
-      }>(`/api/content/${cleanRes}?${qs.toString()}`);
+      }>(`${contentApiBase}?${qs.toString()}`);
       setItems(res.items || []);
       setTotal(res.total || 0);
       setSelectedIds([]);
@@ -159,7 +255,7 @@ export function ContentListPage() {
     } finally {
       setLoading(false);
     }
-  }, [cleanRes, type, page, keyword, idList, idCat, hienthiFilter, toast]);
+  }, [cleanRes, contentApiBase, isDedicatedApi, type, page, keyword, idList, idCat, hienthiFilter, siteFilter, typeCfg?.sites, toast]);
 
   useEffect(() => {
     void loadRecords();
@@ -214,10 +310,12 @@ export function ContentListPage() {
   const handleCopy = async (id: number) => {
     try {
       const copyImg = Boolean(typeCfg?.copy_image);
-      await apiFetch(
-        `/api/content/${cleanRes}/${id}/copy?type=${encodeURIComponent(type)}&copy_image=${copyImg}`,
-        { method: "POST" }
-      );
+      const copyQs = isDedicatedApi
+        ? `copy_image=${copyImg}`
+        : `type=${encodeURIComponent(type)}&copy_image=${copyImg}`;
+      await apiFetch(`${contentApiBase}/${id}/copy?${copyQs}`, {
+        method: "POST",
+      });
       toast.success("Đã nhân bản bài viết thành công");
       void loadRecords();
     } catch (err) {
@@ -234,7 +332,10 @@ export function ContentListPage() {
     });
     if (!ok) return;
     try {
-      await apiFetch(`/api/content/${cleanRes}/${id}?type=${encodeURIComponent(type)}`, {
+      const delUrl = isDedicatedApi
+        ? `${contentApiBase}/${id}`
+        : `${contentApiBase}/${id}?type=${encodeURIComponent(type)}`;
+      await apiFetch(delUrl, {
         method: "DELETE",
       });
       toast.success("Đã xóa mục nội dung");
@@ -254,9 +355,9 @@ export function ContentListPage() {
     });
     if (!ok) return;
     try {
-      await apiFetch(`/api/content/${cleanRes}`, {
+      await apiFetch(contentApiBase, {
         method: "DELETE",
-        json: { type, ids: selectedIds },
+        json: isDedicatedApi ? { ids: selectedIds } : { type, ids: selectedIds },
       });
       toast.success(`Đã xóa ${selectedIds.length} mục`);
       void loadRecords();
@@ -462,6 +563,24 @@ export function ContentListPage() {
             <option value="1">Đang hiển thị</option>
             <option value="0">Đang ẩn</option>
           </select>
+
+          {typeCfg?.sites && selectableSites.length > 0 && (
+            <select
+              value={siteFilter}
+              onChange={(e) => {
+                setSiteFilter(e.target.value);
+                setPage(1);
+              }}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+            >
+              <option value="">Tất cả website</option>
+              {selectableSites.map((s) => (
+                <option key={s.code} value={s.code}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       </div>
 
@@ -580,6 +699,13 @@ export function ContentListPage() {
                           {row.ngaytao ? (
                             <span>• {formatUnixTime(row.ngaytao as number)}</span>
                           ) : null}
+                          {typeCfg?.sites
+                            ? parsePublicSites(row.sites).map((code) => (
+                                <Badge key={code} tone={code === "main" ? "blue" : code === "mamnon" ? "amber" : "green"}>
+                                  {PUBLIC_SITE_SHORT_LABELS[code] ?? code}
+                                </Badge>
+                              ))
+                            : null}
                         </div>
                       </td>
                       {typeCfg?.gia && (
@@ -729,6 +855,16 @@ export function ContentEditorPage() {
     type: string;
     id?: string;
   }>();
+  const cleanRes = resource === "product" ? "product" : "news";
+  return <ContentEditorPageInner key={`${cleanRes}:${type}:${id || "new"}`} />;
+}
+
+function ContentEditorPageInner() {
+  const { resource = "product", type = "san-pham", id } = useParams<{
+    resource: string;
+    type: string;
+    id?: string;
+  }>();
   const navigate = useNavigate();
   const { config, toast } = useApp();
 
@@ -738,6 +874,12 @@ export function ContentEditorPage() {
   const typeCfg: ContentTypeConfig | undefined =
     config?.modules?.[cleanRes]?.[type];
   const bucket = typeCfg?.bucket || cleanRes;
+  const { basePath: contentApiBase, dedicated: isDedicatedApi } =
+    resolveContentApiBase(cleanRes, typeCfg);
+  const selectableSites = filterAllowedPublicSites(
+    config?.public_sites,
+    typeCfg?.allowed_sites
+  );
 
   const [draftHash] = useState<string>(() => makeDraftHash());
   const [loading, setLoading] = useState(!isNew);
@@ -761,9 +903,11 @@ export function ContentEditorPage() {
     link_video: "",
     diachi: "",
     nghenghiep: "",
+    video: "",
     stt: 1,
     hienthi: 1,
     noibat: 0,
+    sites: "main",
   });
 
   const [seo, setSeo] = useState<{
@@ -791,10 +935,15 @@ export function ContentEditorPage() {
   const [activeGalVal, setActiveGalVal] = useState<string>("");
   const [galleries, setGalleries] = useState<Array<Record<string, unknown>>>([]);
   const [uploadingGal, setUploadingGal] = useState(false);
+  const [galDragOver, setGalDragOver] = useState(false);
   const galFileRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (galleryGroups.length > 0 && !activeGalVal) {
+    if (galleryGroups.length === 0) {
+      if (activeGalVal) setActiveGalVal("");
+      return;
+    }
+    if (!activeGalVal || !galleryGroups.some(([k]) => k === activeGalVal)) {
       setActiveGalVal(galleryGroups[0][0]);
     }
   }, [galleryGroups, activeGalVal]);
@@ -841,7 +990,11 @@ export function ContentEditorPage() {
       seo: Record<string, unknown> | null;
       galleries: Array<Record<string, unknown>>;
       rating_summary?: Record<string, unknown>;
-    }>(`/api/content/${cleanRes}/${recordId}?type=${encodeURIComponent(type)}`)
+    }>(
+      isDedicatedApi
+        ? `${contentApiBase}/${recordId}`
+        : `${contentApiBase}/${recordId}?type=${encodeURIComponent(type)}`
+    )
       .then((res) => {
         setForm((prev) => ({ ...prev, ...(res.item || {}) }));
         if (res.seo) {
@@ -910,27 +1063,63 @@ export function ContentEditorPage() {
     }
   };
 
-  const handleUploadGalleryFiles = async (files: FileList, valKey: string) => {
+  const handleUploadGalleryFiles = async (files: FileList | File[], valKey: string) => {
+    const targetVal = valKey || galleryGroups[0]?.[0] || type;
+    const fileList = Array.from(files);
+    if (fileList.length === 0) return;
     setUploadingGal(true);
+    let uploadedCount = 0;
     try {
-      for (const file of Array.from(files)) {
+      for (const file of fileList) {
         const fd = new FormData();
         fd.append("file", file);
         fd.append("com", cleanRes);
         fd.append("type", type);
         fd.append("kind", "man");
-        fd.append("val", valKey);
+        fd.append("val", targetVal);
         if (isNew) fd.append("draft_hash", draftHash);
         else fd.append("parent_id", String(recordId));
         await apiFetch("/api/galleries/upload", { method: "POST", body: fd });
+        uploadedCount += 1;
       }
-      toast.success("Đã tải ảnh vào album thành công");
-      await loadScopedGallery(valKey);
+      toast.success(
+        uploadedCount > 1
+          ? `Đã tải ${uploadedCount} ảnh vào bộ sưu tập thành công`
+          : "Đã tải ảnh vào bộ sưu tập thành công"
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Tải ảnh album thất bại");
     } finally {
+      if (uploadedCount > 0) {
+        await loadScopedGallery(targetVal);
+      }
       setUploadingGal(false);
       if (galFileRef.current) galFileRef.current.value = "";
+    }
+  };
+
+  const handleAddTextGalleryItem = async (valKey: string) => {
+    const targetVal = valKey || galleryGroups[0]?.[0] || type;
+    setUploadingGal(true);
+    try {
+      const qs = new URLSearchParams({
+        com: cleanRes,
+        type,
+        kind: "man",
+        val: targetVal,
+      });
+      if (isNew) qs.set("draft_hash", draftHash);
+      else qs.set("parent_id", String(recordId));
+      await apiFetch(`/api/galleries?${qs.toString()}`, {
+        method: "POST",
+        json: { items: [{ tenvi: "", link_video: "" }] },
+      });
+      toast.success("Đã thêm mục mới vào nhóm");
+      await loadScopedGallery(targetVal);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thêm được mục mới");
+    } finally {
+      setUploadingGal(false);
     }
   };
 
@@ -1013,6 +1202,37 @@ export function ContentEditorPage() {
       if (typeCfg?.video) payloadData.link_video = String(form.link_video || "");
       if (typeCfg?.diachi) payloadData.diachi = String(form.diachi || "");
       if (typeCfg?.nghenghiep) payloadData.nghenghiep = String(form.nghenghiep || "");
+      if (typeCfg?.guide) {
+        const guideProduct = String(form.diachi || "").trim();
+        const guideLink = String(form.link || "").trim();
+        const guideFile = String(form.video || "").trim();
+        if (!guideProduct) {
+          toast.error("Vui lòng chọn sản phẩm cho tài liệu HDSD");
+          setSaving(false);
+          return;
+        }
+        if (!guideLink && !guideFile) {
+          toast.error("Cần tải lên tệp PDF hoặc nhập liên kết tài liệu/video");
+          setSaving(false);
+          return;
+        }
+        payloadData.diachi = guideProduct;
+        payloadData.nghenghiep = String(form.nghenghiep || "") || "Tài liệu chung";
+        payloadData.link = guideLink;
+        payloadData.video = guideFile;
+      }
+      if (typeCfg?.sites) {
+        const allowedCodes = selectableSites.map((s) => s.code);
+        const chosenSites = parsePublicSites(form.sites).filter(
+          (code) => allowedCodes.length === 0 || allowedCodes.includes(code)
+        );
+        if (chosenSites.length === 0) {
+          toast.error("Vui lòng chọn ít nhất một website để đăng");
+          setSaving(false);
+          return;
+        }
+        payloadData.sites = chosenSites.join(",");
+      }
 
       for (const key of Object.keys(typeCfg?.check || {})) {
         payloadData[key] = Number(form[key] || 0) ? 1 : 0;
@@ -1032,14 +1252,21 @@ export function ContentEditorPage() {
       }
 
       if (isNew) {
-        await apiFetch(`/api/content/${cleanRes}?type=${encodeURIComponent(type)}`, {
-          method: "POST",
-          json: body,
-        });
+        await apiFetch(
+          isDedicatedApi
+            ? contentApiBase
+            : `${contentApiBase}?type=${encodeURIComponent(type)}`,
+          {
+            method: "POST",
+            json: body,
+          }
+        );
         toast.success("Đã tạo mới nội dung thành công");
       } else {
         await apiFetch(
-          `/api/content/${cleanRes}/${recordId}?type=${encodeURIComponent(type)}`,
+          isDedicatedApi
+            ? `${contentApiBase}/${recordId}`
+            : `${contentApiBase}/${recordId}?type=${encodeURIComponent(type)}`,
           {
             method: "PATCH",
             json: body,
@@ -1110,9 +1337,9 @@ export function ContentEditorPage() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Main Column */}
-        <div className="lg:col-span-2 space-y-6">
+        <div className="lg:col-span-8 xl:col-span-9 space-y-6">
           <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs space-y-4">
             <h2 className="text-base font-bold text-slate-900 border-b border-slate-100 pb-3">
               Thông tin chính
@@ -1181,6 +1408,66 @@ export function ContentEditorPage() {
                       <AlertTriangle className="w-3.5 h-3.5" /> Đã trùng
                     </Badge>
                   )}
+                </div>
+              </div>
+            )}
+
+            {typeCfg?.guide && (
+              <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-4 space-y-4">
+                <div>
+                  <p className="text-sm font-bold text-slate-900">Thông tin tài liệu hướng dẫn</p>
+                  <p className="text-[11px] text-slate-500">
+                    Tài liệu sẽ tự hiển thị trong mục Hướng dẫn sử dụng của website tương ứng, theo giao diện riêng của website đó.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Sản phẩm *</label>
+                    <select
+                      value={String(form.diachi || "")}
+                      onChange={(e) => setForm((p) => ({ ...p, diachi: e.target.value }))}
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                    >
+                      <option value="">-- Chọn sản phẩm --</option>
+                      {(typeCfg.guide_products ?? []).map((p) => (
+                        <option key={p.key} value={p.key}>{p.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Đối tượng sử dụng</label>
+                    <select
+                      value={String(form.nghenghiep || "Tài liệu chung")}
+                      onChange={(e) => setForm((p) => ({ ...p, nghenghiep: e.target.value }))}
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                    >
+                      {(typeCfg.guide_audiences ?? []).map((a) => (
+                        <option key={a} value={a}>{a}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <MediaUploadField
+                  bucket={String(typeCfg.file_bucket || "file")}
+                  value={String(form.video || "")}
+                  onChange={(fn) => setForm((p) => ({ ...p, video: fn }))}
+                  label="Tệp tài liệu PDF"
+                  hint="Chỉ nhận PDF, tối đa 25 MB. Nếu là Word hoặc video, hãy nhập liên kết bên dưới."
+                  accept=".pdf,application/pdf"
+                  allowLibraryPick={false}
+                />
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Hoặc liên kết tài liệu / video (Google Drive, YouTube...)
+                  </label>
+                  <input
+                    type="text"
+                    value={String(form.link || "")}
+                    onChange={(e) => setForm((p) => ({ ...p, link: e.target.value }))}
+                    placeholder="https://..."
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">Nếu có cả tệp PDF và liên kết, website sẽ ưu tiên mở tệp PDF.</p>
                 </div>
               </div>
             )}
@@ -1332,7 +1619,8 @@ export function ContentEditorPage() {
                   onChange={(html) => setForm((p) => ({ ...p, motavi: html }))}
                   defaultKeyword={String(form.tenvi || "")}
                   aiSection="mota"
-                  minHeight="150px"
+                  minHeight="200px"
+                  bucket={bucket}
                 />
               ) : (
                 <div>
@@ -1340,7 +1628,7 @@ export function ContentEditorPage() {
                     Mô tả
                   </label>
                   <textarea
-                    rows={4}
+                    rows={5}
                     value={String(form.motavi || "")}
                     onChange={(e) => setForm((p) => ({ ...p, motavi: e.target.value }))}
                     className="w-full rounded-xl border border-slate-300 p-3 text-xs text-slate-800 focus:border-[#1267CC] focus:outline-none"
@@ -1355,7 +1643,8 @@ export function ContentEditorPage() {
                 onChange={(html) => setForm((p) => ({ ...p, noidungvi: html }))}
                 defaultKeyword={String(form.tenvi || "")}
                 aiSection="noidung"
-                minHeight="320px"
+                minHeight="560px"
+                bucket={bucket}
               />
             )}
           </div>
@@ -1390,43 +1679,87 @@ export function ContentEditorPage() {
                 </div>
               </div>
 
-              {activeGalCfg && (
+              {activeGalCfg && (() => {
+                const isTextOrVideoOnlyGal = Boolean(
+                  activeGalCfg.video_photo && !activeGalCfg.images_photo
+                );
+                return (
                 <div className="space-y-4">
-                  <div className="flex items-center justify-between rounded-xl bg-slate-50 border border-dashed border-slate-300 p-4">
+                  <div
+                    onDragOver={(e) => {
+                      if (isTextOrVideoOnlyGal) return;
+                      e.preventDefault();
+                      setGalDragOver(true);
+                    }}
+                    onDragLeave={() => setGalDragOver(false)}
+                    onDrop={(e) => {
+                      if (isTextOrVideoOnlyGal) return;
+                      e.preventDefault();
+                      setGalDragOver(false);
+                      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                        void handleUploadGalleryFiles(e.dataTransfer.files, activeGalVal);
+                      }
+                    }}
+                    className={`flex items-center justify-between rounded-xl border border-dashed p-4 transition ${
+                      galDragOver
+                        ? "bg-blue-50/70 border-[#1267CC]"
+                        : "bg-slate-50 border-slate-300"
+                    }`}
+                  >
                     <div>
                       <p className="text-xs font-bold text-slate-800">
                         {activeGalCfg.title_main_photo}
                       </p>
                       <p className="text-[11px] text-slate-500">
-                        Hỗ trợ tải nhiều ảnh cùng lúc (JPG, PNG, WEBP).
+                        {isTextOrVideoOnlyGal
+                          ? activeGalCfg.title_sub_photo || "Thêm tiêu đề và giá trị/liên kết cho nhóm này."
+                          : "Hỗ trợ kéo thả hoặc chọn nhiều ảnh cùng lúc (JPG, PNG, WEBP, GIF)."}
                       </p>
                     </div>
                     <div>
-                      <input
-                        ref={galFileRef}
-                        type="file"
-                        multiple
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) => {
-                          if (e.target.files && e.target.files.length > 0) {
-                            void handleUploadGalleryFiles(e.target.files, activeGalVal);
-                          }
-                        }}
-                      />
-                      <button
-                        type="button"
-                        disabled={uploadingGal}
-                        onClick={() => galFileRef.current?.click()}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#1267CC] px-3.5 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
-                      >
-                        {uploadingGal ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Upload className="w-3.5 h-3.5" />
-                        )}
-                        Tải ảnh vào nhóm này
-                      </button>
+                      {isTextOrVideoOnlyGal ? (
+                        <button
+                          type="button"
+                          disabled={uploadingGal}
+                          onClick={() => void handleAddTextGalleryItem(activeGalVal)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#1267CC] px-3.5 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+                        >
+                          {uploadingGal ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Plus className="w-3.5 h-3.5" />
+                          )}
+                          Thêm mục mới
+                        </button>
+                      ) : (
+                        <>
+                          <input
+                            ref={galFileRef}
+                            type="file"
+                            multiple
+                            accept=".jpg,.jpeg,.jfif,.png,.gif,.webp,image/jpeg,image/png,image/gif,image/webp"
+                            className="hidden"
+                            onChange={(e) => {
+                              if (e.target.files && e.target.files.length > 0) {
+                                void handleUploadGalleryFiles(e.target.files, activeGalVal);
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            disabled={uploadingGal}
+                            onClick={() => galFileRef.current?.click()}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#1267CC] px-3.5 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+                          >
+                            {uploadingGal ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Upload className="w-3.5 h-3.5" />
+                            )}
+                            Tải ảnh vào nhóm này
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -1438,19 +1771,22 @@ export function ContentEditorPage() {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       {scopedGalItems.map((g) => {
                         const gid = Number(g.id);
+                        const hasPhoto = Boolean(String(g.photo || "").trim());
                         return (
                           <div
                             key={gid}
                             className="flex gap-3 rounded-xl border border-slate-200 p-3 bg-white"
                           >
-                            <div className="h-20 w-24 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
-                              <AuthenticatedImage
-                                bucket={bucket}
-                                filename={String(g.photo || "")}
-                                spec="200x160x1"
-                                className="h-full w-full object-cover"
-                              />
-                            </div>
+                            {(!isTextOrVideoOnlyGal || hasPhoto) && (
+                              <div className="h-20 w-24 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
+                                <AuthenticatedImage
+                                  bucket={bucket}
+                                  filename={String(g.photo || "")}
+                                  spec="200x160x1"
+                                  className="h-full w-full object-cover"
+                                />
+                              </div>
+                            )}
                             <div className="flex-1 min-w-0 space-y-1.5">
                               <input
                                 type="text"
@@ -1501,7 +1837,8 @@ export function ContentEditorPage() {
                     </div>
                   )}
                 </div>
-              )}
+                );
+              })()}
             </div>
           )}
 
@@ -1592,7 +1929,7 @@ export function ContentEditorPage() {
         </div>
 
         {/* Right Sidebar Column */}
-        <div className="space-y-6">
+        <div className="lg:col-span-4 xl:col-span-3 space-y-6">
           {/* Categories & Visibility */}
           <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs space-y-4">
             <h2 className="text-sm font-bold text-slate-900 border-b border-slate-100 pb-2.5">
@@ -1654,6 +1991,16 @@ export function ContentEditorPage() {
                 onChange={(next) => setForm((p) => ({ ...p, hienthi: next ? 1 : 0 }))}
               />
             </div>
+
+            {typeCfg?.sites && selectableSites.length > 0 && (
+              <PublicSitesPicker
+                sites={selectableSites}
+                value={parsePublicSites(form.sites).filter((c) =>
+                  selectableSites.some((s) => s.code === c)
+                )}
+                onChange={(next) => setForm((p) => ({ ...p, sites: next.join(",") }))}
+              />
+            )}
 
             {Object.entries(typeCfg?.check || {}).map(([key, label]) => (
               <div key={key} className="flex items-center justify-between">

@@ -5,7 +5,7 @@ import { RebuildHeader } from "./RebuildHeader";
 import { SiteFooter } from "./SiteFooter";
 import { PUBLIC_NEWS_IMAGE_FALLBACK, SafeImage } from "./SafeImage";
 import type { PublicArticle, PublicArticleGalleryItem } from "@/lib/publicApi";
-import { cleanProductText } from "@/lib/productCatalog";
+import { cleanProductText } from "../lib/productCatalog";
 
 type ArticleQuote = { title?: string; link_video?: string } | null;
 type ArticleStat = { title?: string; link_video?: string };
@@ -20,6 +20,7 @@ function safeUrl(value: string, image = false): string | null {
   const url = value.trim();
   if (!url || url.startsWith("//")) return null;
   if (/^https?:\/\//i.test(url)) return url;
+  if (!image && /^(mailto|tel):/i.test(url)) return url;
   if (url.startsWith("/") || (!image && url.startsWith("#"))) return url;
   if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return null;
   return `/${url.replace(/^\.\//, "")}`;
@@ -30,21 +31,57 @@ function attr(value: string): string {
 }
 
 const richTags = new Set([
-  "p", "br", "hr", "h2", "h3", "h4", "h5", "h6", "strong", "b", "em", "i", "u", "s",
+  "article", "section", "header", "footer", "aside",
+  "p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6",
+  "strong", "b", "em", "i", "u", "s", "sub", "sup", "mark", "small", "code", "pre",
   "ul", "ol", "li", "blockquote", "div", "span", "a", "img", "table", "thead", "tbody",
-  "tfoot", "tr", "th", "td", "figure", "figcaption", "section",
+  "tfoot", "tr", "th", "td", "figure", "figcaption",
 ]);
 const voidTags = new Set(["br", "hr", "img"]);
+const encodedTagPattern =
+  /&(?:lt|#0*60|#x0*3c);\s*\/?\s*(?:p|div|article|section|header|footer|aside|h[1-6]|ul|ol|li|br|hr|strong|b|em|i|u|s|span|a|img|blockquote|figure|figcaption|table|thead|tbody|tfoot|tr|th|td|sub|sup|mark|small|pre|code)\b/i;
 
-function sanitizeRichHtml(value?: string): string {
-  let input = (value ?? "")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#0*39;|&apos;/gi, "'")
+function decodeLegacyHtml(raw: string): string {
+  if (!/<[a-zA-Z!/]/.test(raw) && encodedTagPattern.test(raw)) {
+    return raw.replace(
+      /&(lt|gt|quot|apos|#0*39|#x0*27|#0*34|#x0*22|#0*60|#x0*3c|#0*62|#x0*3e|amp);/gi,
+      (full, entity: string) => {
+        const key = entity.toLowerCase();
+        if (key === "lt" || /^#0*60$/.test(key) || /^#x0*3c$/.test(key)) return "<";
+        if (key === "gt" || /^#0*62$/.test(key) || /^#x0*3e$/.test(key)) return ">";
+        if (key === "quot" || /^#0*34$/.test(key) || /^#x0*22$/.test(key)) return '"';
+        if (key === "apos" || /^#0*39$/.test(key) || /^#x0*27$/.test(key)) return "'";
+        if (key === "amp") return "&";
+        return full;
+      }
+    );
+  }
+  return raw;
+}
+
+export function sanitizeRichHtml(value?: string): string {
+  let input = decodeLegacyHtml(value ?? "")
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<(script|style|object|embed|form|iframe|svg|math)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
   input = input.replace(/<(script|style|object|embed|form|iframe|svg|math)\b[^>]*\/?>/gi, "");
+
+  if (input.trim() && !/<\/?[a-zA-Z][a-zA-Z0-9-]*\b[^>]*>/.test(input)) {
+    return input
+      .replace(/\r\n/g, "\n")
+      .replace(/\r/g, "\n")
+      .trim()
+      .split(/\n[ \t]*\n+/)
+      .map((para) =>
+        para
+          .split("\n")
+          .map((line) => line.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"))
+          .join("<br />")
+          .trim()
+      )
+      .filter(Boolean)
+      .map((inner) => `<p>${inner}</p>`)
+      .join("\n\n");
+  }
 
   const tagPattern = /<\/?([a-z][a-z0-9-]*)\b([^>]*)>/gi;
   let output = "";
@@ -63,22 +100,30 @@ function sanitizeRichHtml(value?: string): string {
 
     const rawAttributes = match[2] ?? "";
     const found = new Map<string, string>();
+    let fallbackDataHref = "";
     const attributePattern = /([a-z][a-z0-9_-]*)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/gi;
     for (const attributeMatch of rawAttributes.matchAll(attributePattern)) {
       const name = (attributeMatch[1] ?? "").toLowerCase();
       const value = attributeMatch[2] ?? attributeMatch[3] ?? attributeMatch[4] ?? "";
-      if (["class", "title", "alt"].includes(name) && /^[\w\s-]{0,180}$/.test(value)) found.set(name, value);
+      if (["class", "title", "alt"].includes(name) && /^[\w\s.,:;!?()/\-\u00C0-\u1EF9]{0,180}$/.test(value)) found.set(name, value);
       if (["width", "height", "colspan", "rowspan"].includes(name) && /^\d{1,4}$/.test(value)) found.set(name, value);
-      if (name === "align" && /^(left|center|right)$/i.test(value)) found.set(name, value.toLowerCase());
+      if (name === "align" && /^(left|center|right|justify)$/i.test(value)) found.set(name, value.toLowerCase());
       if (name === "href" && tagName === "a") {
         const safe = safeUrl(value);
         if (safe) found.set(name, safe);
+      }
+      if (name === "data-href" && tagName === "a") {
+        fallbackDataHref = value;
       }
       if (name === "src" && tagName === "img") {
         const safe = mediaPath(value);
         if (safe && safeUrl(safe, true)) found.set(name, safe);
       }
       if (name === "target" && value === "_blank" && tagName === "a") found.set(name, value);
+    }
+    if (tagName === "a" && !found.has("href") && fallbackDataHref) {
+      const safeFallback = safeUrl(fallbackDataHref);
+      if (safeFallback) found.set("href", safeFallback);
     }
     if (tagName === "img" && !found.has("src")) continue;
     const attributes = [...found.entries()].map(([name, value]) => ` ${name}="${attr(value)}"`).join("");

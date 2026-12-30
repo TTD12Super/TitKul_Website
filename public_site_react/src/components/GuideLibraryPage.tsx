@@ -1,22 +1,23 @@
 import { RebuildHeader } from "./RebuildHeader";
 import { SiteFooter } from "./SiteFooter";
 import { SafeImage } from "./SafeImage";
+import {
+  GUIDE_PRODUCT_META,
+  GuideInteractiveShelf,
+  GuideItemCard,
+  type EnrichedGuideResource,
+} from "./GuideInteractiveShelf";
 import { getArticle, getArticles, getProductDetail, getProducts } from "@/lib/publicApi";
-import type { PublicArticle, PublicArticleDetail } from "@/lib/publicApi";
+import type { PublicArticle, PublicArticleDetail, SiteGuide } from "@/lib/publicApi";
 import type { PublicLanguage } from "@/lib/language";
 import { cleanProductText, productDetailCopy, productKeyFor, productPresets } from "@/lib/productCatalog";
 import { classifyGuideAudience, classifyGuideProduct, shouldDisplayGuideResource, type GuideProductKey } from "@/lib/guideClassification";
 
-export type GuideResource = {
-  product: GuideProductKey;
-  audience: string;
-  title: string;
-  href: string;
-  format: string;
-  available?: boolean;
-};
+const HDSD_MANAGED_IN_SOTA: boolean = true;
 
-const productOrder: GuideProductKey[] = ["website", "miniapp"];
+export type GuideResource = EnrichedGuideResource;
+
+const productOrder: GuideProductKey[] = ["website", "miniapp", "hdschool", "h2school"];
 
 const productNames: Record<GuideProductKey, string> = {
   website: "Website Quản Lý Trường Học",
@@ -124,6 +125,8 @@ async function productVideoResources(language: PublicLanguage): Promise<GuideRes
 }
 
 function catalogResources(): GuideResource[] {
+  // HDSD list now lives in Sota (guide-* collections, imported by sota_api/scripts/import_hardcoded_guides.py).
+  if (HDSD_MANAGED_IN_SOTA) return [];
   const resources: GuideResource[] = [];
   for (const product of productOrder) {
     const entries = productDetailCopy[product]?.resources ?? [];
@@ -154,25 +157,25 @@ function productImage(product: GuideProductKey): string {
   return productPresets.find((item) => item.key === product)?.images[0] ?? "/assets/images/titkul/practical/school-solution-demo.png";
 }
 
-function ResourceCard({ resource }: { resource: GuideResource }) {
-  const content = <>
-    <span className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl text-[10px] font-extrabold uppercase tracking-wide ${resource.available === false ? "bg-slate-100 text-slate-500" : "bg-tk-blue-soft text-tk-blue"}`}>{resource.format}</span>
-    <span className="min-w-0 flex-1">
-      <strong className={`block text-sm leading-snug ${resource.available === false ? "text-slate-600" : "text-tk-navy group-hover:text-tk-blue"}`}>{resource.title}</strong>
-      <small className="mt-1 block text-[11px] text-tk-muted">{resource.audience}</small>
-      {resource.available === false && <small className="mt-1 block text-[11px] font-semibold text-tk-red">Tệp chưa có trên máy chủ hiện tại</small>}
-    </span>
-    <span className={`shrink-0 text-lg font-bold ${resource.available === false ? "text-slate-400" : "text-tk-blue"}`} aria-hidden="true">{resource.available === false ? "—" : "↗"}</span>
-  </>;
-
-  if (resource.available === false) {
-    return <div aria-disabled="true" className="group flex min-w-0 items-center gap-4 rounded-2xl border border-dashed border-tk-line bg-slate-50 p-4">{content}</div>;
-  }
-  return <a href={resource.href} target="_blank" rel="noreferrer" className="group flex min-w-0 items-center gap-4 rounded-2xl border border-tk-line bg-white p-4 transition hover:border-tk-blue/50 hover:shadow-md">{content}</a>;
+export function siteGuidesToResources(guides: SiteGuide[]): GuideResource[] {
+  return guides.map((guide) => ({
+    product: guide.product,
+    audience: guide.audience || "Tài liệu chung",
+    title: guide.title,
+    href: guide.href,
+    format: guide.format,
+    summary: guide.summary || undefined,
+    photo: guide.photo || undefined,
+  }));
 }
 
-export function GuideLibraryPage({ apiResources }: { apiResources: GuideResource[] }) {
-  const resources = allGuideResources(apiResources);
+export function GuideLibraryPage({ apiResources, siteGuides = [] }: { apiResources: GuideResource[]; siteGuides?: SiteGuide[] }) {
+  const merged = new Map<string, GuideResource>();
+  for (const resource of [...siteGuidesToResources(siteGuides), ...allGuideResources(apiResources)]) {
+    const key = `${resource.product}|${resource.audience}|${resource.href}`;
+    if (!merged.has(key)) merged.set(key, resource);
+  }
+  const resources = [...merged.values()];
   const groups = productOrder.map((product) => ({
     product,
     resources: resources.filter((resource) => resource.product === product),
@@ -193,27 +196,91 @@ export function GuideLibraryPage({ apiResources }: { apiResources: GuideResource
         </div>
       </section>
 
-      <div className="mx-auto max-w-7xl space-y-14 px-6 py-14 sm:py-16">
+      <div className="mx-auto max-w-7xl space-y-12 px-6 py-14 sm:py-16">
+        {/* Khối tra cứu & lọc nhanh các mục HDSD (tương tác theo Sản phẩm, Đối tượng & Từ khóa) */}
+        <GuideInteractiveShelf resources={resources} />
+
+        {/* Các kệ mục HDSD chi tiết theo từng Sản phẩm (#guide-website, #guide-miniapp, ...) */}
         {groups.map(({ product, resources: productResources }, index) => {
           const audiences = [...new Set(productResources.map((resource) => resource.audience))];
-          return <section key={product} id={`guide-${product}`} className="scroll-mt-28">
-            <header className="grid gap-5 rounded-3xl border border-tk-line bg-tk-mist p-5 sm:grid-cols-[150px_1fr] sm:items-center sm:p-7">
-              <div className="flex h-28 items-center justify-center overflow-hidden rounded-2xl border border-tk-line bg-white p-2 sm:h-32">
-                <SafeImage src={productImage(product)} alt={productNames[product]} className="h-full w-full rounded-xl object-contain" loading="lazy" />
+          const meta = GUIDE_PRODUCT_META[product];
+          return (
+            <section
+              key={product}
+              id={`guide-${product}`}
+              className="scroll-mt-28 rounded-3xl border border-slate-200/90 bg-white p-6 sm:p-8 shadow-[0_12px_36px_rgba(7,27,67,0.05)] space-y-7"
+            >
+              <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-5 border-b border-slate-200/80 pb-6">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-5">
+                  <div className="flex h-24 w-36 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-slate-50 p-2 shadow-2xs">
+                    <SafeImage
+                      src={productImage(product)}
+                      alt={productNames[product]}
+                      className="h-full w-full rounded-xl object-contain"
+                      loading="lazy"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`inline-flex items-center rounded-full border px-3 py-0.5 text-[11px] font-extrabold uppercase tracking-wider ${
+                          meta
+                            ? `${meta.accentBg} ${meta.accentText} ${meta.accentBorder}`
+                            : "bg-tk-blue-soft text-tk-blue border-sky-200"
+                        }`}
+                      >
+                        Sản phẩm {String(index + 1).padStart(2, "0")}
+                      </span>
+                      <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-600">
+                        {productResources.length} tài liệu
+                      </span>
+                    </div>
+                    <h2 className="mt-1.5 text-2xl font-extrabold text-tk-navy sm:text-3xl">
+                      {productNames[product]}
+                    </h2>
+                    <p className="mt-1 text-sm text-tk-muted">
+                      Tài liệu chính thức được phân nhóm rõ ràng theo đối tượng sử dụng.
+                    </p>
+                  </div>
+                </div>
+              </header>
+
+              <div className={`grid gap-6 ${audiences.length > 1 ? "lg:grid-cols-2" : "grid-cols-1"}`}>
+                {audiences.map((audience) => {
+                  const audItems = productResources.filter((resource) => resource.audience === audience);
+                  return (
+                    <section
+                      key={audience}
+                      aria-labelledby={`${product}-${audience.replace(/\W+/g, "-")}`}
+                      className="rounded-2xl border border-slate-200/80 bg-[#F8FAFD] p-5 space-y-3.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <h3
+                          id={`${product}-${audience.replace(/\W+/g, "-")}`}
+                          className="flex items-center gap-2.5 text-base font-extrabold text-tk-navy"
+                        >
+                          <span className="h-2.5 w-2.5 rounded-full bg-[#1267CC]" aria-hidden="true" />
+                          {audience}
+                        </h3>
+                        <span className="rounded-full bg-white border border-slate-200 px-2.5 py-0.5 text-[11px] font-bold text-slate-500">
+                          {audItems.length} mục
+                        </span>
+                      </div>
+
+                      <div className={`grid gap-3.5 ${audiences.length === 1 ? "md:grid-cols-2" : "grid-cols-1"}`}>
+                        {audItems.map((resource) => (
+                          <GuideItemCard
+                            key={`${resource.href}-${resource.title}`}
+                            resource={resource}
+                          />
+                        ))}
+                      </div>
+                    </section>
+                  );
+                })}
               </div>
-              <div>
-                <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-tk-blue">Sản phẩm {String(index + 1).padStart(2, "0")}</p>
-                <h2 className="mt-1 text-2xl font-extrabold text-tk-navy sm:text-3xl">{productNames[product]}</h2>
-                <p className="mt-2 text-sm text-tk-muted">Tài liệu được sắp xếp theo nhóm người sử dụng và nội dung hiện có.</p>
-              </div>
-            </header>
-            <div className="mt-6 grid gap-7 lg:grid-cols-2">
-              {audiences.map((audience) => <section key={audience} aria-labelledby={`${product}-${audience.replace(/\W+/g, "-")}`}>
-                <h3 id={`${product}-${audience.replace(/\W+/g, "-")}`} className="mb-3 flex items-center gap-2 text-base font-extrabold text-tk-navy"><span className="h-2 w-2 rounded-full bg-tk-red" />{audience}</h3>
-                <div className="space-y-3">{productResources.filter((resource) => resource.audience === audience).map((resource) => <ResourceCard key={`${resource.href}-${resource.title}`} resource={resource} />)}</div>
-              </section>)}
-            </div>
-          </section>;
+            </section>
+          );
         })}
       </div>
       <section className="border-y border-tk-line bg-tk-mist py-14">

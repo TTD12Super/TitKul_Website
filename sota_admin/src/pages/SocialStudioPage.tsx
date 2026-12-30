@@ -13,14 +13,32 @@ import {
   resolveTargetSplitMedia,
   useSocialVideo,
 } from "../components/SocialVideoSection";
+import {
+  DEFAULT_TIKTOK_FORM_STATE,
+  TikTokDedicatedForm,
+  TikTokPhonePreviewCard,
+  type TikTokCreatorInfoData,
+  type TikTokFormState,
+  buildTikTokBasePostFields,
+  buildTikTokTargetPayload,
+  deriveTikTokFormStateFromTarget,
+  validateTikTokBeforePublish,
+} from "../components/TikTokDedicatedComposer";
+import {
+  FacebookPagePreviewCard,
+  ZaloOaPreviewCard,
+  extractFirstUrlFromMessage,
+  type SocialLinkPreviewData,
+} from "../components/SocialPlatformPreviews";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { ApiError, apiFetch } from "../lib/api";
+import { ApiError, apiFetch, fetchAuthenticatedBlob, thumbUrl } from "../lib/api";
 import {
   cancelQueuedJobsForPost,
   computeSocialPostFingerprint,
   extractSummaryFromBody,
   invalidateSocialDraftCachesForPost,
   ZALO_OA_SUMMARY_REQUIRED_MSG,
+  zaloOaHtmlToPlainText,
 } from "../lib/socialSummary";
 import type {
   SocialAccount,
@@ -305,7 +323,27 @@ export function SocialStudioPage() {
   // Posts list for this platform
   const [posts, setPosts] = useState<SocialPost[]>([]);
   const [showAllDrafts, setShowAllDrafts] = useState(false);
+  const [historyFilter, setHistoryFilter] = useState<"all" | "remote_deleted">("all");
   const [loadingPosts, setLoadingPosts] = useState(true);
+  const [historyExpanded, setHistoryExpanded] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("sota_social_history_expanded") !== "0";
+    } catch {
+      return true;
+    }
+  });
+
+  const toggleHistoryExpanded = useCallback(() => {
+    setHistoryExpanded((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("sota_social_history_expanded", next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   // Active post in composer
   const [selectedPost, setSelectedPost] = useState<SocialPost | null>(null);
@@ -316,14 +354,122 @@ export function SocialStudioPage() {
   const [bodyText, setBodyText] = useState("");
   const [fbLink, setFbLink] = useState("");
   const [fbPublished, setFbPublished] = useState<boolean>(true);
-  const [tiktokMode, setTiktokMode] = useState<"MEDIA_UPLOAD" | "DIRECT_POST">("MEDIA_UPLOAD");
-  const [tiktokPrivacy, setTiktokPrivacy] = useState<string>("SELF_ONLY");
+  const [ttState, setTtState] = useState<TikTokFormState>(() => ({
+    ...DEFAULT_TIKTOK_FORM_STATE,
+  }));
+  const [ttCreatorInfo, setTtCreatorInfo] = useState<TikTokCreatorInfoData | null>(null);
+  const [loadingTtCreatorInfo, setLoadingTtCreatorInfo] = useState(false);
+  const [ttVideoPreviewSrc, setTtVideoPreviewSrc] = useState<string | null>(null);
   const mediaEditor = useSocialMedia();
   const { items: mediaItems, reset: setMediaItems, busy: uploadingMedia } = mediaEditor;
   const videoEditor = useSocialVideo();
   const [attachmentMode, setAttachmentMode] = useState<SocialAttachmentMode>("images");
 
   const [working, setWorking] = useState(false);
+  const [importingLinkCover, setImportingLinkCover] = useState(false);
+
+  const importLinkCoverImageToZaloOa = useCallback(
+    async (
+      preview: SocialLinkPreviewData,
+      opts?: { fillTitleAndSummary?: boolean; silent?: boolean }
+    ): Promise<{ bucket: string; filename: string; media_kind: "image" } | null> => {
+      let uploadedItem: { bucket: string; filename: string; media_kind: "image" } | null = null;
+      const hasImg = Boolean(
+        (preview.local_bucket && preview.local_filename) || preview.image_url
+      );
+      setImportingLinkCover(true);
+      try {
+        if (hasImg && mediaItems.filter((m) => m.media_kind === "image").length === 0) {
+          const imgEndpoint =
+            preview.local_bucket && preview.local_filename
+              ? thumbUrl(preview.local_bucket, preview.local_filename, "1280x720x1")
+              : `/api/admin/social/link-preview/image?url=${encodeURIComponent(
+                  preview.image_url || ""
+                )}`;
+          const blob = await fetchAuthenticatedBlob(imgEndpoint);
+          const ext = blob.type.includes("png")
+            ? "png"
+            : blob.type.includes("webp")
+            ? "webp"
+            : "jpg";
+          const fd = new FormData();
+          fd.append("bucket", "social");
+          fd.append(
+            "file",
+            new File([blob], `zalo-link-cover-${Date.now()}.${ext}`, {
+              type: blob.type || "image/jpeg",
+            })
+          );
+          const up = await apiFetch<{ filename: string }>("/api/media/upload", {
+            method: "POST",
+            body: fd,
+          });
+          uploadedItem = {
+            bucket: "social",
+            filename: up.filename,
+            media_kind: "image",
+          };
+          setMediaItems((prev) => [uploadedItem!, ...prev].slice(0, 10));
+        }
+
+        if (opts?.fillTitleAndSummary) {
+          if (!title.trim() && preview.title) {
+            setTitle(preview.title.slice(0, 150));
+          }
+          if (!description.trim() && preview.description) {
+            setDescription(preview.description.slice(0, 300));
+          }
+        }
+
+        if (!opts?.silent) {
+          toast.success(
+            opts?.fillTitleAndSummary
+              ? "Đã lấy Ảnh bìa 16:9, Tiêu đề và Tóm tắt từ Link vào bài Zalo OA!"
+              : "Đã đính kèm Ảnh đại diện từ Link làm Ảnh bìa Zalo OA!"
+          );
+        }
+        return uploadedItem;
+      } catch (err) {
+        if (!opts?.silent) {
+          toast.error(
+            err instanceof Error
+              ? err.message
+              : "Không tải được ảnh đại diện từ Link này"
+          );
+        }
+        return null;
+      } finally {
+        setImportingLinkCover(false);
+      }
+    },
+    [description, mediaItems, setMediaItems, title, toast]
+  );
+
+  const tryAutoAttachZaloLinkCoverIfEmpty = useCallback(async (): Promise<
+    Array<{ bucket: string; filename: string; media_kind: "image" | "video" }>
+  > => {
+    const existingImages = mediaItems.filter((m) => m.media_kind === "image");
+    if (existingImages.length > 0) return mediaItems;
+    const urlInBody = extractFirstUrlFromMessage(bodyText);
+    if (!urlInBody) return mediaItems;
+    try {
+      const lp = await apiFetch<SocialLinkPreviewData>(
+        `/api/admin/social/link-preview?url=${encodeURIComponent(urlInBody)}`
+      );
+      if (lp?.available && ((lp.local_bucket && lp.local_filename) || lp.image_url)) {
+        const imported = await importLinkCoverImageToZaloOa(lp, {
+          fillTitleAndSummary: false,
+          silent: true,
+        });
+        if (imported) {
+          return [imported, ...mediaItems];
+        }
+      }
+    } catch {
+      // fallback to normal validation message below
+    }
+    return mediaItems;
+  }, [bodyText, importLinkCoverImageToZaloOa, mediaItems]);
 
   // Zalo Personal QR Share state
   const [qrTtlHours, setQrTtlHours] = useState(48);
@@ -397,15 +543,15 @@ export function SocialStudioPage() {
       setBodyText("");
       setFbLink("");
       setFbPublished(true);
-      setTiktokMode("MEDIA_UPLOAD");
-      setTiktokPrivacy("SELF_ONLY");
+      setTtState({ ...DEFAULT_TIKTOK_FORM_STATE });
+      setTtVideoPreviewSrc(null);
       setMediaItems([]);
       videoEditor.resetVideo(null);
-      setAttachmentMode("images");
+      setAttachmentMode(currentPlatform === "tiktok" ? "video" : "images");
       setActiveQr(null);
       setQrHistory([]);
     },
-    [clearComposerSessionCache, setMediaItems, videoEditor]
+    [clearComposerSessionCache, currentPlatform, setMediaItems, videoEditor]
   );
 
   const isPostLockedFn = useCallback((post: SocialPost | null): boolean => {
@@ -422,13 +568,40 @@ export function SocialStudioPage() {
     (post: SocialPost, plat: PlatformKey) => {
       const target = post.targets.find((t) => t.platform === plat);
       const pPayload = target?.platform_payload || {};
+      const split = resolveTargetSplitMedia(target, post.media || []);
+      const inferredTtMode: SocialAttachmentMode =
+        plat === "tiktok" && !split.video && split.images.length === 0
+          ? String(pPayload.media_type || "").toUpperCase() === "PHOTO"
+            ? "images"
+            : "video"
+          : split.mode;
+      const resolvedBodyText =
+        plat === "zalo_oa" && "body_text" in pPayload && typeof pPayload.body_text === "string"
+          ? zaloOaHtmlToPlainText(pPayload.body_text)
+          : plat === "facebook_page" && "message" in pPayload && typeof pPayload.message === "string"
+          ? pPayload.message
+          : plat === "tiktok" &&
+            inferredTtMode === "images" &&
+            typeof pPayload.description === "string"
+          ? pPayload.description
+          : (plat === "zalo_personal" || plat === "tiktok") &&
+            "caption" in pPayload &&
+            typeof pPayload.caption === "string"
+          ? pPayload.caption
+          : String(post.body_text || "");
       return {
         title:
-          "title" in pPayload && typeof pPayload.title === "string"
+          plat === "tiktok" && inferredTtMode === "video"
+            ? ""
+            : "title" in pPayload && typeof pPayload.title === "string"
             ? pPayload.title
             : String(post.title || ""),
         description:
-          typeof pPayload.description === "string" ? pPayload.description : "",
+          plat === "tiktok"
+            ? ""
+            : typeof pPayload.description === "string"
+            ? pPayload.description
+            : "",
         zaloOaStatus: (
           String(pPayload.status || "show").toLowerCase() === "hide"
             ? "hide"
@@ -439,32 +612,13 @@ export function SocialStudioPage() {
             ? "hide"
             : "show"
         ) as "show" | "hide",
-        bodyText:
-          plat === "zalo_oa" && "body_text" in pPayload && typeof pPayload.body_text === "string"
-            ? pPayload.body_text
-            : plat === "facebook_page" && "message" in pPayload && typeof pPayload.message === "string"
-            ? pPayload.message
-            : (plat === "zalo_personal" || plat === "tiktok") &&
-              "caption" in pPayload &&
-              typeof pPayload.caption === "string"
-            ? pPayload.caption
-            : String(post.body_text || ""),
+        bodyText: resolvedBodyText,
         fbLink: "link" in pPayload ? String(pPayload.link || "") : "",
         fbPublished: pPayload.published !== false,
-        tiktokMode: (
-          String(pPayload.post_mode || "").toUpperCase() === "DIRECT_POST"
-            ? "DIRECT_POST"
-            : "MEDIA_UPLOAD"
-        ) as "MEDIA_UPLOAD" | "DIRECT_POST",
-        tiktokPrivacy: String(pPayload.privacy_level || "SELF_ONLY"),
-        ...(() => {
-          const split = resolveTargetSplitMedia(target, post.media || []);
-          return {
-            attachmentMode: split.mode,
-            mediaItems: split.images,
-            videoItem: split.video,
-          };
-        })(),
+        ttState: deriveTikTokFormStateFromTarget(target),
+        attachmentMode: inferredTtMode,
+        mediaItems: split.images,
+        videoItem: split.video,
       };
     },
     []
@@ -483,8 +637,7 @@ export function SocialStudioPage() {
       setBodyText(snap.bodyText);
       setFbLink(snap.fbLink);
       setFbPublished(snap.fbPublished);
-      setTiktokMode(snap.tiktokMode);
-      setTiktokPrivacy(snap.tiktokPrivacy);
+      setTtState(snap.ttState);
       setAttachmentMode(snap.attachmentMode);
       setMediaItems(snap.mediaItems);
       videoEditor.resetVideo(snap.videoItem);
@@ -553,6 +706,44 @@ export function SocialStudioPage() {
     void loadMeta();
   }, [loadMeta]);
 
+  const fetchActiveTikTokCreatorInfo = useCallback(
+    async (accId: number) => {
+      if (accId <= 0) {
+        setTtCreatorInfo(null);
+        return;
+      }
+      setLoadingTtCreatorInfo(true);
+      try {
+        const res = await apiFetch<TikTokCreatorInfoData>(
+          `/api/admin/social/accounts/${accId}/creator-info`
+        );
+        setTtCreatorInfo(res);
+      } catch {
+        setTtCreatorInfo(null);
+      } finally {
+        setLoadingTtCreatorInfo(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (
+      viewMode === "tiktok" &&
+      currentPlatform === "tiktok" &&
+      selectedAccountId > 0
+    ) {
+      const acc = platformAccounts.find(
+        (a) => a.id === selectedAccountId && a.status === "connected"
+      );
+      if (acc) {
+        void fetchActiveTikTokCreatorInfo(acc.id);
+        return;
+      }
+    }
+    setTtCreatorInfo(null);
+  }, [viewMode, currentPlatform, selectedAccountId, platformAccounts, fetchActiveTikTokCreatorInfo]);
+
   // Keep latest callbacks in a ref so route/tab composer restoration depends ONLY on
   // actual navigation primitives (`viewMode`, `currentPlatform`, `deepLinkPostId`, `draftStorageKey`)
   // and never re-triggers or resets `selectedPost` on unrelated renders, filter toggles, or toasts.
@@ -613,10 +804,12 @@ export function SocialStudioPage() {
       setFbPublished(parsed.fbPublished !== false);
       setZaloOaStatus(parsed.zaloOaStatus === "hide" ? "hide" : "show");
       setZaloOaComment(parsed.zaloOaComment === "hide" ? "hide" : "show");
-      setTiktokMode(
-        parsed.tiktokMode === "DIRECT_POST" ? "DIRECT_POST" : "MEDIA_UPLOAD"
-      );
-      setTiktokPrivacy(String(parsed.tiktokPrivacy || "SELF_ONLY"));
+      if (parsed.ttState && typeof parsed.ttState === "object") {
+        setTtState({
+          ...DEFAULT_TIKTOK_FORM_STATE,
+          ...(parsed.ttState as Partial<TikTokFormState>),
+        });
+      }
       if (parsed.attachmentMode === "video" || parsed.attachmentMode === "images") {
         setAttachmentMode(parsed.attachmentMode);
       }
@@ -753,8 +946,7 @@ export function SocialStudioPage() {
         bodyText,
         fbLink,
         fbPublished,
-        tiktokMode,
-        tiktokPrivacy,
+        ttState,
         attachmentMode,
         mediaItems,
         videoItem: videoEditor.video,
@@ -779,8 +971,7 @@ export function SocialStudioPage() {
           fbPublished,
           zaloOaStatus,
           zaloOaComment,
-          tiktokMode,
-          tiktokPrivacy,
+          ttState,
           attachmentMode,
           mediaItems,
           videoItem: videoEditor.video,
@@ -803,8 +994,7 @@ export function SocialStudioPage() {
     fbPublished,
     zaloOaStatus,
     zaloOaComment,
-    tiktokMode,
-    tiktokPrivacy,
+    ttState,
     attachmentMode,
     mediaItems,
     videoEditor.video,
@@ -845,16 +1035,16 @@ export function SocialStudioPage() {
       if (fbLink.trim()) payload.link = fbLink.trim();
       return payload;
     }
-    // TikTok
-    const ttPayload: Record<string, unknown> = {
-      post_mode: tiktokMode,
-      caption: bodyText.trim().slice(0, 2200),
-    };
-    if (title.trim()) ttPayload.title = title.trim().slice(0, 90);
-    if (tiktokMode === "DIRECT_POST") {
-      ttPayload.privacy_level = tiktokPrivacy || "SELF_ONLY";
-    }
-    return ttPayload;
+    // TikTok — strictly isolate VIDEO vs PHOTO and DIRECT_POST vs MEDIA_UPLOAD
+    const readyPhotosCount = mediaItems.filter((m) => m.media_kind === "image").length;
+    return buildTikTokTargetPayload(
+      attachmentMode,
+      ttState,
+      title,
+      bodyText,
+      readyPhotosCount,
+      ttCreatorInfo
+    );
   };
 
   // Core helper: saves/updates the Post AND attaches/updates the platform Target in 1 step!
@@ -865,7 +1055,12 @@ export function SocialStudioPage() {
     if (uploadingMedia || videoEditor.busy) {
       throw new Error("Vui lòng chờ tải ảnh/video hoàn tất trước khi lưu hoặc đăng.");
     }
-    if (!bodyText.trim()) {
+    if (
+      currentPlatform === "tiktok" &&
+      attachmentMode === "images"
+        ? !bodyText.trim() && !title.trim()
+        : !bodyText.trim()
+    ) {
       throw new Error("Vui lòng nhập nội dung bài đăng trước.");
     }
 
@@ -879,20 +1074,40 @@ export function SocialStudioPage() {
       await cancelQueuedJobsForPost(selectedPost.id);
     }
 
-    const mediaRefs = buildCombinedMediaPayload(
-      attachmentMode,
-      mediaItems,
-      videoEditor.video
-    );
+    const effectiveMediaItems =
+      currentPlatform === "zalo_oa" &&
+      attachmentMode === "images" &&
+      mediaItems.filter((m) => m.media_kind === "image").length === 0
+        ? await tryAutoAttachZaloLinkCoverIfEmpty()
+        : mediaItems;
+
+    const baseFields =
+      currentPlatform === "tiktok"
+        ? buildTikTokBasePostFields(
+            attachmentMode,
+            title,
+            bodyText,
+            effectiveMediaItems,
+            videoEditor.video
+          )
+        : {
+            title: title.trim() || null,
+            body_text: bodyText.trim(),
+            media: buildCombinedMediaPayload(
+              attachmentMode,
+              effectiveMediaItems,
+              videoEditor.video
+            ),
+          };
 
     let post: SocialPost;
     if (!selectedPost || isPostLocked) {
       post = await apiFetch<SocialPost>("/api/admin/social/posts", {
         method: "POST",
         json: {
-          title: title.trim() || null,
-          body_text: bodyText.trim(),
-          media: mediaRefs,
+          title: baseFields.title,
+          body_text: baseFields.body_text,
+          media: baseFields.media,
           state: "draft",
         },
       });
@@ -901,9 +1116,9 @@ export function SocialStudioPage() {
       post = await apiFetch<SocialPost>(`/api/admin/social/posts/${selectedPost.id}`, {
         method: "PATCH",
         json: {
-          title: title.trim() || null,
-          body_text: bodyText.trim(),
-          media: mediaRefs,
+          title: baseFields.title,
+          body_text: baseFields.body_text,
+          media: baseFields.media,
         },
       });
       setSelectedPost(post);
@@ -1050,7 +1265,21 @@ export function SocialStudioPage() {
       toast.error("Vui lòng chờ tải ảnh/video hoàn tất trước khi đăng.");
       return;
     }
-    if (!bodyText.trim()) {
+    if (currentPlatform === "tiktok") {
+      const ttErr = validateTikTokBeforePublish({
+        attachmentMode,
+        tt: ttState,
+        photoTitle: title,
+        textBody: bodyText,
+        imageCount: mediaItems.filter((m) => m.media_kind === "image").length,
+        video: videoEditor.video,
+        creatorInfo: ttCreatorInfo,
+      });
+      if (ttErr) {
+        toast.error(ttErr);
+        return;
+      }
+    } else if (!bodyText.trim()) {
       toast.error("Vui lòng nhập nội dung bài đăng trước.");
       return;
     }
@@ -1078,7 +1307,10 @@ export function SocialStudioPage() {
         toast.error(ZALO_OA_SUMMARY_REQUIRED_MSG);
         return;
       }
-      if (!isVideoMode && mediaItems.filter((m) => m.media_kind === "image").length === 0) {
+      const resolvedZaloMedia = !isVideoMode
+        ? await tryAutoAttachZaloLinkCoverIfEmpty()
+        : mediaItems;
+      if (!isVideoMode && resolvedZaloMedia.filter((m) => m.media_kind === "image").length === 0) {
         toast.error("Bài viết Zalo OA bắt buộc đính kèm ít nhất 1 ảnh làm Ảnh bìa (hoặc chọn đăng Video kèm ảnh bìa).");
         return;
       }
@@ -1114,7 +1346,7 @@ export function SocialStudioPage() {
               ? `Bài viết sẽ được gửi lên Fanpage "${acc.display_name}" ở chế độ CÔNG KHAI.`
               : `Bài viết sẽ được gửi lên kênh "${acc.display_name}" qua hàng đợi xử lý nền.`,
       confirmLabel:
-        currentPlatform === "tiktok" && tiktokMode === "MEDIA_UPLOAD"
+        currentPlatform === "tiktok" && ttState.postMode === "MEDIA_UPLOAD"
           ? "Gửi vào TikTok Inbox"
           : isZaloHidden
             ? "Đăng ẩn lên Zalo OA"
@@ -1159,7 +1391,21 @@ export function SocialStudioPage() {
       toast.error("Vui lòng chờ tải ảnh/video hoàn tất trước khi hẹn giờ.");
       return;
     }
-    if (!bodyText.trim()) {
+    if (currentPlatform === "tiktok") {
+      const ttErr = validateTikTokBeforePublish({
+        attachmentMode,
+        tt: ttState,
+        photoTitle: title,
+        textBody: bodyText,
+        imageCount: mediaItems.filter((m) => m.media_kind === "image").length,
+        video: videoEditor.video,
+        creatorInfo: ttCreatorInfo,
+      });
+      if (ttErr) {
+        toast.error(ttErr);
+        return;
+      }
+    } else if (!bodyText.trim()) {
       toast.error("Vui lòng nhập nội dung bài đăng trước khi hẹn giờ.");
       return;
     }
@@ -1187,7 +1433,10 @@ export function SocialStudioPage() {
         toast.error(ZALO_OA_SUMMARY_REQUIRED_MSG);
         return;
       }
-      if (!isVideoMode && mediaItems.filter((m) => m.media_kind === "image").length === 0) {
+      const resolvedZaloMedia = !isVideoMode
+        ? await tryAutoAttachZaloLinkCoverIfEmpty()
+        : mediaItems;
+      if (!isVideoMode && resolvedZaloMedia.filter((m) => m.media_kind === "image").length === 0) {
         toast.error("Bài viết Zalo OA bắt buộc đính kèm ít nhất 1 ảnh làm Ảnh bìa (hoặc chọn đăng Video kèm ảnh bìa).");
         return;
       }
@@ -1412,14 +1661,14 @@ export function SocialStudioPage() {
             ...(fbLink.trim() ? { link: fbLink.trim() } : {}),
           };
         } else {
-          draftPayload = {
-            post_mode: tiktokMode,
-            caption: nextBody.trim().slice(0, 2200),
-            ...(nextTitle.trim() ? { title: nextTitle.trim().slice(0, 90) } : {}),
-            ...(tiktokMode === "DIRECT_POST"
-              ? { privacy_level: tiktokPrivacy || "SELF_ONLY" }
-              : {}),
-          };
+          draftPayload = buildTikTokTargetPayload(
+            attachmentMode,
+            ttState,
+            nextTitle,
+            nextBody,
+            mediaItems.filter((m) => m.media_kind === "image").length,
+            ttCreatorInfo
+          );
         }
 
         const existingTarget = updatedDraft.targets.find((t) => t.platform === currentPlatform);
@@ -1501,7 +1750,7 @@ export function SocialStudioPage() {
             filename: res.media.filename,
             media_kind: "image" as const,
           },
-        ].slice(0, 10)
+        ].slice(0, currentPlatform === "tiktok" ? 35 : 10)
       );
       invalidateSocialDraftCachesForPost(postId, "updated", {
         exceptKey: draftStorageKey,
@@ -1536,22 +1785,26 @@ export function SocialStudioPage() {
     try {
       for (const t of remotePublished) {
         try {
-          const delJob = await apiFetch<{ job_id: number }>(
+          const delJob = await apiFetch<{ job_id: number; already_deleted?: boolean }>(
             `/api/admin/social/targets/${t.id}/delete`,
             { method: "POST", json: { confirmed: true } }
           );
-          for (let i = 0; i < 12; i += 1) {
-            await new Promise((r) => window.setTimeout(r, 750));
-            const jobInfo = await apiFetch<{ state: string }>(
-              `/api/admin/social/jobs/${delJob.job_id}`
-            );
-            if (!["queued", "running"].includes(jobInfo.state)) break;
+          if (delJob.job_id > 0) {
+            for (let i = 0; i < 12; i += 1) {
+              await new Promise((r) => window.setTimeout(r, 650));
+              const jobInfo = await apiFetch<{ state: string }>(
+                `/api/admin/social/jobs/${delJob.job_id}`
+              );
+              if (!["queued", "running"].includes(jobInfo.state)) break;
+            }
           }
         } catch (tErr) {
           if (
             !(
               tErr instanceof ApiError &&
-              (tErr.code === "manual_required" || tErr.code === "unsupported")
+              (tErr.code === "manual_required" ||
+                tErr.code === "unsupported" ||
+                tErr.code === "target_not_published")
             )
           ) {
             throw tErr;
@@ -1619,8 +1872,7 @@ export function SocialStudioPage() {
         bodyText,
         fbLink,
         fbPublished,
-        tiktokMode,
-        tiktokPrivacy,
+        ttState,
         attachmentMode,
         mediaItems,
         videoItem: videoEditor.video,
@@ -1655,9 +1907,36 @@ export function SocialStudioPage() {
         invalidateSocialDraftCachesForPost(selectedPost.id, "updated");
       }
       if (res.sync_summary?.outcome === "remote_deleted") {
-        toast.info(
-          "Bài đăng đã bị xóa trên nền tảng từ xa — đã xóa mềm kênh khỏi danh sách hoạt động."
-        );
+        const postIdToClean = selectedPost?.id || targetObj?.post_id;
+        if (selectedPost) await loadPosts(selectedPost.id);
+        const wantPurge = await confirmAction({
+          title: `Bài đăng${postIdToClean ? ` #${postIdToClean}` : ""} không còn trên ${meta.shortLabel}`,
+          description: `Đồng bộ phát hiện bài đăng này đã bị xóa trực tiếp trên ${meta.shortLabel}.\n\nBạn có muốn xóa hẳn bản ghi bài viết này khỏi Sota ngay bây giờ không?\n(Nếu bấm Hủy, bài sẽ nằm trong bộ lọc "Không còn trên MXH" ở danh sách bên phải để bạn kiểm tra hoặc xóa sau).`,
+          confirmLabel: "Xóa khỏi Sota ngay",
+          danger: true,
+        });
+        if (wantPurge) {
+          try {
+            await apiFetch(`/api/admin/social/targets/${targetId}?force_local=true`, {
+              method: "DELETE",
+            });
+            if (postIdToClean) {
+              invalidateSocialDraftCachesForPost(postIdToClean, "deleted");
+            }
+            toast.success("Đã xóa bản ghi bài viết khỏi Sota.");
+            resetToNewComposer();
+            await loadPosts();
+          } catch (delErr) {
+            toast.error(
+              delErr instanceof Error ? delErr.message : "Không thể xóa bản ghi khỏi Sota"
+            );
+          }
+        } else {
+          toast.info(
+            `Bài không còn trên ${meta.shortLabel} — đã chuyển vào bộ lọc "Không còn trên MXH".`
+          );
+        }
+        return;
       } else if (
         res.sync_summary?.outcome === "updated" &&
         res.sync_summary.changed_fields.length > 0
@@ -1779,7 +2058,33 @@ export function SocialStudioPage() {
   };
 
   const currentCap = caps?.platforms?.[currentPlatform];
-  const tiktokAuditApproved = Boolean(currentCap?.audit_approved);
+  const selectedPlatformAccount = useMemo(
+    () => platformAccounts.find((a) => a.id === selectedAccountId),
+    [platformAccounts, selectedAccountId]
+  );
+  const tiktokDirectGateError = useMemo(() => {
+    if (currentPlatform !== "tiktok" || ttState.postMode !== "DIRECT_POST") {
+      return null;
+    }
+    if (!ttState.privacyLevel) {
+      return "Vui lòng chọn Quyền riêng tư TikTok trước khi bấm Đăng trực tiếp hoặc Hẹn giờ.";
+    }
+    if (
+      ttState.commercialDisclosure &&
+      !ttState.brandOrganicToggle &&
+      !ttState.brandContentToggle
+    ) {
+      return "Vui lòng tích chọn ít nhất 1 mục trong Khai báo nội dung thương mại.";
+    }
+    if (
+      ttState.commercialDisclosure &&
+      ttState.brandContentToggle &&
+      ttState.privacyLevel === "SELF_ONLY"
+    ) {
+      return "Nội dung có tài trợ không được để chế độ Chỉ mình tôi (SELF_ONLY).";
+    }
+    return null;
+  }, [currentPlatform, ttState]);
 
   const topNavBar = (
     <div className="inline-flex flex-wrap items-center gap-1.5 rounded-2xl border border-sky-100 bg-white p-1.5 shadow-2xs">
@@ -2254,158 +2559,103 @@ export function SocialStudioPage() {
             </div>
           )}
 
-          {/* C) TIKTOK PUBLISHING MODE & TITLE */}
-          {currentPlatform === "tiktok" && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => setTiktokMode("MEDIA_UPLOAD")}
-                  className={`rounded-xl border p-3 text-left transition ${
-                    tiktokMode === "MEDIA_UPLOAD"
-                      ? "border-[#0284C7] bg-sky-50/60 ring-2 ring-[#0EA5E9]/20"
-                      : "border-slate-200 hover:bg-slate-50"
-                  }`}
-                >
-                  <p className="text-xs font-extrabold text-slate-900">
-                    1. Gửi nháp vào TikTok Inbox
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setTiktokMode("DIRECT_POST")}
-                  className={`rounded-xl border p-3 text-left transition ${
-                    tiktokMode === "DIRECT_POST"
-                      ? "border-[#0284C7] bg-sky-50/60 ring-2 ring-[#0EA5E9]/20"
-                      : "border-slate-200 hover:bg-slate-50"
-                  }`}
-                >
-                  <p className="text-xs font-extrabold text-slate-900">
-                    2. Đăng trực tiếp lên kênh
-                  </p>
-                </button>
-              </div>
-
-              {tiktokMode === "DIRECT_POST" && (
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Chế độ hiển thị (Quyền riêng tư TikTok)
-                  </label>
-                  <select
-                    value={tiktokPrivacy}
-                    onChange={(e) => setTiktokPrivacy(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-xs font-bold text-slate-800"
-                  >
-                    <option value="SELF_ONLY">Chỉ mình tôi (Riêng tư — SELF_ONLY)</option>
-                    <option value="PUBLIC_TO_EVERYONE" disabled={!tiktokAuditApproved}>
-                      Công khai với mọi người {!tiktokAuditApproved ? "(Cần App đã qua Audit)" : ""}
-                    </option>
-                    <option value="MUTUAL_FOLLOW_FRIENDS" disabled={!tiktokAuditApproved}>
-                      Bạn bè theo dõi chung {!tiktokAuditApproved ? "(Cần App đã qua Audit)" : ""}
-                    </option>
-                    <option value="FOLLOWER_OF_CREATOR" disabled={!tiktokAuditApproved}>
-                      Người theo dõi {!tiktokAuditApproved ? "(Cần App đã qua Audit)" : ""}
-                    </option>
-                  </select>
-                </div>
-              )}
-
+          {/* C) DEDICATED TIKTOK COMPOSER vs NON-TIKTOK COMPOSER */}
+          {currentPlatform === "tiktok" ? (
+            <TikTokDedicatedForm
+              attachmentMode={attachmentMode}
+              onAttachmentModeChange={setAttachmentMode}
+              ttState={ttState}
+              onTtStateChange={setTtState}
+              photoTitle={title}
+              onPhotoTitleChange={setTitle}
+              textBody={bodyText}
+              onTextBodyChange={setBodyText}
+              mediaEditor={mediaEditor}
+              videoEditor={videoEditor}
+              onVideoPreviewSrcChange={setTtVideoPreviewSrc}
+              selectedAccount={selectedPlatformAccount}
+              capability={currentCap}
+              creatorInfo={ttCreatorInfo}
+              loadingCreatorInfo={loadingTtCreatorInfo}
+              onRefreshCreatorInfo={() => {
+                if (selectedAccountId > 0) {
+                  void fetchActiveTikTokCreatorInfo(selectedAccountId);
+                }
+              }}
+              working={working}
+              onToastSuccess={toast.success}
+              onToastError={toast.error}
+            />
+          ) : (
+            <>
+              {/* MAIN CONTENT / CAPTION FIELD (TAILORED LABEL PER PLATFORM) */}
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-xs font-bold text-slate-700">
-                    Tiêu đề ngắn cho bộ ảnh TikTok (Tùy chọn)
+                    {currentPlatform === "zalo_oa"
+                      ? "Nội dung chi tiết bài viết Zalo OA"
+                      : currentPlatform === "facebook_page"
+                      ? "Nội dung bài đăng Fanpage (Status & Hashtag)"
+                      : "Nội dung chia sẻ lên Zalo Cá nhân"}{" "}
+                    <span className="text-rose-600">*</span>
                   </label>
-                  <span className="text-[11px] text-slate-400">{title.length}/90</span>
+                  <span className="text-[11px] text-slate-400">
+                    {bodyText.length}
+                    {currentPlatform === "zalo_personal" ? "/5000" : ""} ký tự
+                  </span>
                 </div>
-                <input
-                  type="text"
-                  maxLength={90}
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="Tiêu đề ngắn hiển thị trên bài ảnh trượt TikTok..."
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm"
+                <textarea
+                  rows={8}
+                  value={bodyText}
+                  onChange={(e) => setBodyText(e.target.value)}
+                  placeholder="Nhập nội dung bài viết, thông điệp chính, thông tin liên hệ và #hashtag..."
+                  className="w-full rounded-xl border border-slate-300 p-3.5 text-sm leading-relaxed text-slate-800 focus:border-[#1267CC] focus:outline-none"
                 />
               </div>
-            </div>
-          )}
 
-          {/* MAIN CONTENT / CAPTION FIELD (TAILORED LABEL PER PLATFORM) */}
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label className="text-xs font-bold text-slate-700">
-                {currentPlatform === "zalo_oa"
-                  ? "Nội dung chi tiết bài viết Zalo OA"
-                  : currentPlatform === "facebook_page"
-                  ? "Nội dung bài đăng Fanpage (Status & Hashtag)"
-                  : currentPlatform === "tiktok"
-                  ? "Caption Video / Bài đăng TikTok & Hashtag"
-                  : "Nội dung chia sẻ lên Zalo Cá nhân"}{" "}
-                <span className="text-rose-600">*</span>
-              </label>
-              <span className="text-[11px] text-slate-400">
-                {bodyText.length}
-                {currentPlatform === "tiktok"
-                  ? "/2200"
-                  : currentPlatform === "zalo_personal"
-                  ? "/5000"
-                  : ""}{" "}
-                ký tự
-              </span>
-            </div>
-            <textarea
-              rows={8}
-              value={bodyText}
-              onChange={(e) => setBodyText(e.target.value)}
-              placeholder={
-                currentPlatform === "tiktok"
-                  ? "Viết caption ngắn gọn, bắt trend kèm #hashtag..."
-                  : "Nhập nội dung bài viết, thông điệp chính, thông tin liên hệ và #hashtag..."
-              }
-              className="w-full rounded-xl border border-slate-300 p-3.5 text-sm leading-relaxed text-slate-800 focus:border-[#1267CC] focus:outline-none"
-            />
-          </div>
+              {/* FACEBOOK LINK ATTACHMENT */}
+              {currentPlatform === "facebook_page" && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Liên kết đính kèm bài đăng Fanpage (Tùy chọn — HTTP/HTTPS hoặc dán thẳng link trong ô Nội dung)
+                  </label>
+                  <input
+                    type="url"
+                    value={fbLink}
+                    onChange={(e) => setFbLink(e.target.value)}
+                    placeholder="https://titkul.vn/..."
+                    className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-xs font-mono"
+                  />
+                </div>
+              )}
 
-          {/* FACEBOOK LINK ATTACHMENT */}
-          {currentPlatform === "facebook_page" && (
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Liên kết đính kèm bài đăng Fanpage (Tùy chọn — URL HTTPS)
-              </label>
-              <input
-                type="url"
-                value={fbLink}
-                onChange={(e) => setFbLink(e.target.value)}
-                placeholder="https://titkul.vn/..."
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-xs font-mono"
+              {/* SECTION 1: IMAGE ATTACHMENTS (F1 — Strictly separated from Video!) */}
+              <SocialMediaEditor
+                editor={mediaEditor}
+                platform={currentPlatform}
+                isZaloOa={currentPlatform === "zalo_oa"}
+                isFacebookPage={currentPlatform === "facebook_page"}
+                allowVideo={false}
+                disabled={working || (attachmentMode === "video" && Boolean(videoEditor.video))}
+                lockReason={
+                  attachmentMode === "video" && videoEditor.video
+                    ? "Bài viết đang ở chế độ Đăng Video bên dưới — bộ ảnh bài viết không gửi lẫn cùng video (bấm 'Chuyển về đăng Bộ ảnh' hoặc 'Xóa video' ở mục Video nếu muốn đăng bài ảnh)."
+                    : undefined
+                }
               />
-            </div>
+
+              {/* SECTION 2: DEDICATED VIDEO SECTION (F2 — No Cloudflare R2, separated from Images!) */}
+              <SocialVideoSection
+                videoEditor={videoEditor}
+                mode={attachmentMode}
+                onModeChange={setAttachmentMode}
+                onPreviewSrcChange={setTtVideoPreviewSrc}
+                hasGalleryImages={mediaItems.length > 0}
+                activeChannels={[currentPlatform]}
+                disabled={working}
+              />
+            </>
           )}
-
-          {/* SECTION 1: IMAGE ATTACHMENTS (F1 — Strictly separated from Video!) */}
-          <SocialMediaEditor
-            editor={mediaEditor}
-            platform={currentPlatform}
-            isZaloOa={currentPlatform === "zalo_oa"}
-            isFacebookPage={currentPlatform === "facebook_page"}
-            allowVideo={false}
-            disabled={working || (attachmentMode === "video" && Boolean(videoEditor.video))}
-            lockReason={
-              attachmentMode === "video" && videoEditor.video
-                ? "Bài viết đang ở chế độ Đăng Video bên dưới — bộ ảnh bài viết không gửi lẫn cùng video (bấm 'Chuyển về đăng Bộ ảnh' hoặc 'Xóa video' ở mục Video nếu muốn đăng bài ảnh)."
-                : undefined
-            }
-          />
-
-          {/* SECTION 2: DEDICATED VIDEO SECTION (F2 — No Cloudflare R2, separated from Images!) */}
-          <SocialVideoSection
-            videoEditor={videoEditor}
-            mode={attachmentMode}
-            onModeChange={setAttachmentMode}
-            hasGalleryImages={mediaItems.length > 0}
-            activeChannels={[currentPlatform]}
-            disabled={working}
-          />
 
           {/* ZALO PERSONAL QR EXPIRY PICKER */}
           {currentPlatform === "zalo_personal" && (
@@ -2468,7 +2718,8 @@ export function SocialStudioPage() {
                   <>
                     <button
                       type="button"
-                      disabled={working}
+                      disabled={working || Boolean(tiktokDirectGateError)}
+                      title={tiktokDirectGateError || undefined}
                       onClick={() => setScheduleOpen(true)}
                       className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs font-bold text-[#0284C7] hover:bg-sky-100 disabled:opacity-50"
                     >
@@ -2478,7 +2729,8 @@ export function SocialStudioPage() {
 
                     <button
                       type="button"
-                      disabled={working}
+                      disabled={working || Boolean(tiktokDirectGateError)}
+                      title={tiktokDirectGateError || undefined}
                       onClick={() => void handleOneClickPublishOAuth()}
                       className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#0284C7] to-[#0EA5E9] px-5 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-md hover:from-[#0369A1] hover:to-[#0284C7] disabled:opacity-50"
                     >
@@ -2487,7 +2739,7 @@ export function SocialStudioPage() {
                       ) : (
                         <Send className="w-4 h-4" />
                       )}
-                      {currentPlatform === "tiktok" && tiktokMode === "MEDIA_UPLOAD"
+                      {currentPlatform === "tiktok" && ttState.postMode === "MEDIA_UPLOAD"
                         ? "Gửi vào TikTok Inbox"
                         : currentPlatform === "zalo_oa"
                           ? zaloOaStatus === "hide"
@@ -2506,8 +2758,57 @@ export function SocialStudioPage() {
           </div>
         </div>
 
-        {/* RIGHT 5 COLS: LIVE QR / CHANNEL RESULT + CHANNEL POSTS LIST */}
+        {/* RIGHT 5 COLS: LIVE PLATFORM PREVIEW / QR / CHANNEL RESULT + COLLAPSIBLE CHANNEL POSTS LIST */}
         <div className="lg:col-span-5 space-y-5">
+          {/* 0A) ZALO OA AUTHENTIC ARTICLE & BROADCAST PREVIEW */}
+          {currentPlatform === "zalo_oa" && (
+            <ZaloOaPreviewCard
+              attachmentMode={attachmentMode}
+              title={title}
+              description={description}
+              bodyText={bodyText}
+              status={zaloOaStatus}
+              comment={zaloOaComment}
+              images={mediaItems.filter((m) => m.media_kind === "image")}
+              video={videoEditor.video}
+              videoPreviewSrc={ttVideoPreviewSrc}
+              selectedAccount={selectedPlatformAccount}
+              importingLinkCover={importingLinkCover}
+              onImportLinkPreview={(lp, opts) => {
+                void importLinkCoverImageToZaloOa(lp, opts);
+              }}
+            />
+          )}
+
+          {/* 0B) FACEBOOK FANPAGE AUTHENTIC MULTI-PHOTO GRID & FEED PREVIEW */}
+          {currentPlatform === "facebook_page" && (
+            <FacebookPagePreviewCard
+              attachmentMode={attachmentMode}
+              message={bodyText}
+              link={fbLink}
+              published={fbPublished}
+              images={mediaItems.filter((m) => m.media_kind === "image")}
+              video={videoEditor.video}
+              videoPreviewSrc={ttVideoPreviewSrc}
+              selectedAccount={selectedPlatformAccount}
+            />
+          )}
+
+          {/* 0C) TIKTOK NATIVE 9:16 VERTICAL PHONE PREVIEW */}
+          {currentPlatform === "tiktok" && (
+            <TikTokPhonePreviewCard
+              attachmentMode={attachmentMode}
+              ttState={ttState}
+              photoTitle={title}
+              textBody={bodyText}
+              images={mediaItems.filter((m) => m.media_kind === "image")}
+              video={videoEditor.video}
+              videoPreviewSrc={ttVideoPreviewSrc}
+              creatorInfo={ttCreatorInfo}
+              selectedAccount={selectedPlatformAccount}
+            />
+          )}
+
           {/* 1) ZALO PERSONAL INSTANT QR RESULT CARD */}
           {currentPlatform === "zalo_personal" && (activeQr || currentTarget) && (
             <div className="rounded-2xl border-2 border-[#1267CC]/30 bg-white p-5 shadow-sm space-y-4">
@@ -2747,97 +3048,222 @@ export function SocialStudioPage() {
             </div>
           )}
 
-          {/* 3) LIST OF POSTS FOR THIS SPECIFIC PLATFORM */}
+          {/* 3) COLLAPSIBLE LIST OF POSTS FOR THIS SPECIFIC PLATFORM */}
           <div className="rounded-2xl border border-slate-200/90 bg-white shadow-xs overflow-hidden">
-            <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
+            <div
+              onClick={toggleHistoryExpanded}
+              className={`flex items-center justify-between px-5 py-3.5 cursor-pointer select-none hover:bg-slate-50/70 transition ${
+                historyExpanded ? "border-b border-slate-100" : ""
+              }`}
+            >
               <div>
-                <h3 className="text-sm font-extrabold text-slate-900">
-                  Bài đăng {meta.shortLabel} ({posts.length})
+                <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                  <span>
+                    Bài đăng {meta.shortLabel} ({posts.length})
+                  </span>
+                  <span className="text-[11px] font-semibold text-slate-400">
+                    {historyExpanded ? "• Đang mở" : "• Đã thu gọn"}
+                  </span>
                 </h3>
-                <label className="mt-0.5 inline-flex items-center gap-1.5 text-[11px] text-slate-500 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={showAllDrafts}
-                    onChange={(e) => setShowAllDrafts(e.target.checked)}
-                    className="rounded border-slate-300"
-                  />
-                  Hiện cả bài nháp từ kênh khác để dùng lại
-                </label>
+                {historyExpanded && (
+                  <label
+                    onClick={(e) => e.stopPropagation()}
+                    className="mt-0.5 inline-flex items-center gap-1.5 text-[11px] text-slate-500 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={showAllDrafts}
+                      onChange={(e) => setShowAllDrafts(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    Hiện cả bài nháp từ kênh khác để dùng lại
+                  </label>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => void loadPosts(selectedPost?.id)}
-                className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  title="Làm mới danh sách bài đăng"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void loadPosts(selectedPost?.id);
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-expanded={historyExpanded}
+                  aria-label={
+                    historyExpanded
+                      ? `Thu gọn danh sách bài đăng ${meta.shortLabel}`
+                      : `Mở rộng danh sách bài đăng ${meta.shortLabel}`
+                  }
+                  title={
+                    historyExpanded
+                      ? "Kéo lên để thu gọn danh sách bài đăng"
+                      : "Kéo xuống để xem lại lịch sử bài đăng"
+                  }
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleHistoryExpanded();
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  {historyExpanded ? (
+                    <>
+                      <span className="hidden sm:inline">Thu gọn</span>
+                      <ChevronUp className="w-4 h-4 text-[#1267CC]" />
+                    </>
+                  ) : (
+                    <>
+                      <span className="hidden sm:inline">Xem lại</span>
+                      <ChevronDown className="w-4 h-4 text-[#1267CC]" />
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
-            <div className="divide-y divide-slate-100 max-h-[540px] overflow-y-auto">
-              {loadingPosts ? (
-                <div className="py-12 flex justify-center">
-                  <Loader2 className="w-6 h-6 animate-spin text-[#1267CC]" />
-                </div>
-              ) : posts.length === 0 ? (
-                <div className="p-8 text-center text-xs text-slate-400">
-                  Chưa có bài đăng nào trong mục <strong>{meta.shortLabel}</strong>.
-                  <br />
-                  Hãy soạn bài mới ở khung bên trái!
-                </div>
-              ) : (
-                posts.map((p) => {
-                  const pTarget = p.targets.find((t) => t.platform === currentPlatform);
-                  const displayState = pTarget ? pTarget.state : p.state;
-                  const isSelected = selectedPost?.id === p.id;
-                  return (
-                    <div
-                      key={p.id}
-                      onClick={() => populateComposerFromPost(p)}
-                      className={`cursor-pointer p-4 transition hover:bg-slate-50 ${
-                        isSelected ? "bg-blue-50/60 border-l-4 border-l-[#1267CC]" : ""
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-mono text-slate-400">
-                          #{p.id}
-                          {pTarget?.account_display_name
-                            ? ` • ${pTarget.account_display_name}`
-                            : ""}
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <Badge tone={stateBadgeTone(displayState)}>
-                            {stateLabelVi(displayState)}
-                          </Badge>
-                          <button
-                            type="button"
-                            title="Xóa bài"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleDeletePost(p.id);
-                            }}
-                            className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                      <p className="mt-1 text-xs font-bold text-slate-900 line-clamp-1">
-                        {p.title || p.body_text.slice(0, 80)}
-                      </p>
-                      <p className="mt-0.5 text-xs text-slate-500 line-clamp-2">
-                        {p.body_text}
-                      </p>
-                      {p.scheduled_at && p.state === "scheduled" && (
-                        <p className="mt-1 text-[11px] font-semibold text-[#1267CC]">
-                          ⏰ Hẹn đăng:{" "}
-                          {new Date(p.scheduled_at).toLocaleString("vi-VN")}
-                        </p>
+            {historyExpanded && (() => {
+              const isPostRemoteDeleted = (p: SocialPost): boolean => {
+                const pt = p.targets.find((t) => t.platform === currentPlatform);
+                return Boolean(
+                  pt &&
+                    (pt.last_error_code === "remote_post_deleted" ||
+                      Boolean(pt.remote_deleted_at) ||
+                      pt.last_sync_summary?.outcome === "remote_deleted")
+                );
+              };
+              const remoteDeletedPostsCount = posts.filter(isPostRemoteDeleted).length;
+              const filteredHistoryPosts =
+                historyFilter === "remote_deleted"
+                  ? posts.filter(isPostRemoteDeleted)
+                  : posts;
+
+              return (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-2">
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setHistoryFilter("all")}
+                        className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                          historyFilter === "all"
+                            ? "bg-[#1267CC] text-white shadow-2xs"
+                            : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-100"
+                        }`}
+                      >
+                        Tất cả ({posts.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setHistoryFilter((prev) =>
+                            prev === "remote_deleted" ? "all" : "remote_deleted"
+                          )
+                        }
+                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                          historyFilter === "remote_deleted"
+                            ? "bg-rose-600 text-white shadow-2xs"
+                            : remoteDeletedPostsCount > 0
+                            ? "bg-rose-50 text-rose-800 border border-rose-300 hover:bg-rose-100"
+                            : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-100"
+                        }`}
+                      >
+                        <AlertTriangle className="w-3 h-3" />
+                        Không còn trên MXH ({remoteDeletedPostsCount})
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-slate-100 max-h-[540px] overflow-y-auto">
+                  {loadingPosts ? (
+                    <div className="py-12 flex justify-center">
+                      <Loader2 className="w-6 h-6 animate-spin text-[#1267CC]" />
+                    </div>
+                  ) : filteredHistoryPosts.length === 0 ? (
+                    <div className="p-8 text-center text-xs text-slate-400">
+                      {historyFilter === "remote_deleted" ? (
+                        <>
+                          Không có bài đăng nào trong mục <strong>Không còn trên MXH</strong>.
+                        </>
+                      ) : (
+                        <>
+                          Chưa có bài đăng nào trong mục <strong>{meta.shortLabel}</strong>.
+                          <br />
+                          Hãy soạn bài mới ở khung bên trái!
+                        </>
                       )}
                     </div>
-                  );
-                })
-              )}
-            </div>
+                  ) : (
+                    filteredHistoryPosts.map((p) => {
+                      const pTarget = p.targets.find((t) => t.platform === currentPlatform);
+                      const displayState = pTarget ? pTarget.state : p.state;
+                      const remoteGone = isPostRemoteDeleted(p);
+                      const isSelected = selectedPost?.id === p.id;
+                      return (
+                        <div
+                          key={p.id}
+                          onClick={() => populateComposerFromPost(p)}
+                          className={`cursor-pointer p-4 transition hover:bg-slate-50 ${
+                            isSelected ? "bg-blue-50/60 border-l-4 border-l-[#1267CC]" : ""
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-mono text-slate-400">
+                              #{p.id}
+                              {pTarget?.account_display_name
+                                ? ` • ${pTarget.account_display_name}`
+                                : ""}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              {remoteGone ? (
+                                <Badge tone="red">Không còn trên MXH</Badge>
+                              ) : (
+                                <Badge tone={stateBadgeTone(displayState)}>
+                                  {stateLabelVi(displayState)}
+                                </Badge>
+                              )}
+                              <button
+                                type="button"
+                                title={remoteGone ? "Xóa khỏi Sota" : "Xóa bài"}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleDeletePost(p.id);
+                                }}
+                                className={`rounded px-1.5 py-1 inline-flex items-center gap-1 text-[11px] font-bold ${
+                                  remoteGone
+                                    ? "bg-rose-600 text-white hover:bg-rose-700"
+                                    : "text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                }`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                {remoteGone && <span>Xóa</span>}
+                              </button>
+                            </div>
+                          </div>
+                          <p className="mt-1 text-xs font-bold text-slate-900 line-clamp-1">
+                            {p.title || p.body_text.slice(0, 80)}
+                          </p>
+                          <p className="mt-0.5 text-xs text-slate-500 line-clamp-2">
+                            {p.body_text}
+                          </p>
+                          {p.scheduled_at && p.state === "scheduled" && (
+                            <p className="mt-1 text-[11px] font-semibold text-[#1267CC]">
+                              ⏰ Hẹn đăng:{" "}
+                              {new Date(p.scheduled_at).toLocaleString("vi-VN")}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                  </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       </div>

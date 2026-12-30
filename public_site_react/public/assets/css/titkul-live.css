@@ -4,10 +4,14 @@
 .site-modal-open { overflow: hidden; }
 .site-mobile-drawer { display: none; }
 .rich-content { color: #334155; font-size: 1rem; line-height: 1.8; }
-.rich-content > * + * { margin-top: 1rem; }
-.rich-content h2, .rich-content h3 { color: #071b43; font-weight: 800; line-height: 1.25; }
+.rich-content > * + *, .rich-content article > * + *, .rich-content section > * + *, .rich-content div > * + *, .rich-content blockquote > * + * { margin-top: 1rem; }
+.rich-content h1, .rich-content h2, .rich-content h3, .rich-content h4 { color: #071b43; font-weight: 800; line-height: 1.25; }
+.rich-content h1 { font-size: clamp(1.6rem, 3.3vw, 2.2rem); }
 .rich-content h2 { font-size: clamp(1.45rem, 3vw, 2rem); }
 .rich-content h3 { font-size: 1.2rem; }
+.rich-content h4 { font-size: 1.08rem; }
+.rich-content a { color: #1267cc; text-decoration: underline; }
+.rich-content blockquote { border-left: 4px solid #93c5fd; padding-left: 1rem; font-style: italic; color: #475569; }
 .rich-content ul, .rich-content ol { padding-left: 1.5rem; }
 .rich-content ul { list-style: disc; }
 .rich-content ol { list-style: decimal; }

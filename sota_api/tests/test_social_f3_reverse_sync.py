@@ -527,6 +527,250 @@ class SocialF3ReverseSyncTests(unittest.TestCase):
             self.assertEqual(r_reapplied.status_code, 200)
             self.assertEqual(r_reapplied.json()["targets"][0]["target_version"], 1)
 
+    def test_zalo_get_post_detail_strips_p_and_br_html_from_text_blocks(self) -> None:
+        from social_providers.zalo_oa import ZaloOAProvider, zalo_html_to_plain_text
+        from social_providers.base import SecretStr, SocialAccount, SocialHTTPResponse
+
+        self.assertEqual(
+            zalo_html_to_plain_text(
+                "<p>Những ngày cuối năm, đội ngũ TITKUL vẫn miệt mài đồng hành và phục vụ Quý Thầy Cô trong buổi tập huấn tại Trường THCS Lê Quý Đôn ngày 28/12/2026💙.</p>"
+            ),
+            "Những ngày cuối năm, đội ngũ TITKUL vẫn miệt mài đồng hành và phục vụ Quý Thầy Cô trong buổi tập huấn tại Trường THCS Lê Quý Đôn ngày 28/12/2026💙.",
+        )
+        self.assertEqual(
+            zalo_html_to_plain_text("<p>Đoạn 1 dòng 1<br/>Đoạn 1 dòng 2</p><p>Đoạn 2 &amp; tiếp</p>"),
+            "Đoạn 1 dòng 1\nĐoạn 1 dòng 2\n\nĐoạn 2 & tiếp",
+        )
+        # Plain text with literal '<' must not be mangled
+        self.assertEqual(zalo_html_to_plain_text("Sĩ số < 35 học sinh/lớp"), "Sĩ số < 35 học sinh/lớp")
+
+        prov = ZaloOAProvider()
+        fake_acc = SocialAccount(
+            id=1,
+            platform="zalo_oa",
+            external_account_id="oa_1",
+            display_name="TITKUL OA",
+            status="connected",
+            access_token=SecretStr("tok_123"),
+        )
+        fake_resp = SocialHTTPResponse(
+            status_code=200,
+            headers={},
+            data={
+                "error": 0,
+                "data": {
+                    "id": "art_99",
+                    "type": "normal",
+                    "title": "Tập huấn Lê Quý Đôn",
+                    "description": "Tóm tắt",
+                    "status": "show",
+                    "comment": "show",
+                    "body": [
+                        {
+                            "type": "text",
+                            "content": "<p>Những ngày cuối năm, đội ngũ TITKUL vẫn miệt mài đồng hành💙.</p>",
+                        },
+                        {"type": "text", "content": "<p>Đoạn 2 cảm ơn Quý Thầy Cô.</p>"},
+                    ],
+                },
+            },
+        )
+        with patch("social_providers.zalo_oa.safe_provider_json_request", return_value=fake_resp):
+            detail = prov.get_post_detail(fake_acc, "art_99")
+        self.assertEqual(
+            detail["body_text"],
+            "Những ngày cuối năm, đội ngũ TITKUL vẫn miệt mài đồng hành💙.\n\nĐoạn 2 cảm ơn Quý Thầy Cô.",
+        )
+
+    def test_05_facebook_err10_deleted_post_sync_delete_retry_filter_and_purge(self) -> None:
+        with _mariadb_f3_shadow_tables("fb_del10") as (shadow_table_fn, shadow_map):
+            app_inst, safe_fn = _build_f3_test_app(table_name_fn=shadow_table_fn, upload_root=self.root)
+            fb_acc = self._seed_account(
+                shadow_map,
+                platform="facebook_page",
+                external_id="102319325030447",
+                scopes=["pages_manage_posts", "pages_read_engagement", "pages_show_list"],
+                capabilities={"page_tasks": ["CREATE_CONTENT"]},
+            )
+            zoa_acc = self._seed_account(
+                shadow_map,
+                platform="zalo_oa",
+                external_id="oa_keep_alive",
+                scopes=["oa.article.manage"],
+            )
+
+            # Post 1: Single-channel Facebook post already deleted directly on Facebook
+            p1 = asyncio.run(
+                _req(
+                    app_inst,
+                    "POST",
+                    "/api/admin/social/posts",
+                    {"title": "Bài FB đã xóa ngoài trang", "body_text": "Bài test lỗi xóa FB #10"},
+                )
+            ).json()
+            t1 = asyncio.run(
+                _req(
+                    app_inst,
+                    "POST",
+                    f"/api/admin/social/posts/{p1['id']}/targets",
+                    {
+                        "platform": "facebook_page",
+                        "social_account_id": fb_acc,
+                        "platform_payload": {"message": "Bài test lỗi xóa FB #10", "published": True},
+                    },
+                )
+            ).json()
+
+            # Post 2: Multi-channel post (FB deleted remotely, Zalo OA still live)
+            p2 = asyncio.run(
+                _req(
+                    app_inst,
+                    "POST",
+                    "/api/admin/social/posts",
+                    {"title": "Bài đa kênh FB + Zalo", "body_text": "Nội dung đa kênh"},
+                )
+            ).json()
+            t2_fb = asyncio.run(
+                _req(
+                    app_inst,
+                    "POST",
+                    f"/api/admin/social/posts/{p2['id']}/targets",
+                    {
+                        "platform": "facebook_page",
+                        "social_account_id": fb_acc,
+                        "platform_payload": {"message": "Nội dung đa kênh", "published": True},
+                    },
+                )
+            ).json()
+            t2_zoa = asyncio.run(
+                _req(
+                    app_inst,
+                    "POST",
+                    f"/api/admin/social/posts/{p2['id']}/targets",
+                    {
+                        "platform": "zalo_oa",
+                        "social_account_id": zoa_acc,
+                        "platform_payload": {"title": "Bài đa kênh", "description": "", "status": "show"},
+                    },
+                )
+            ).json()
+
+            now = utc_now()
+            with sota_app.connection() as conn, conn.cursor() as cur:
+                for pid in (p1["id"], p2["id"]):
+                    cur.execute(f"UPDATE `{shadow_map['social_posts']}` SET state='published' WHERE id=%s", (pid,))
+                cur.execute(
+                    f"UPDATE `{shadow_map['social_post_targets']}` SET state='published', external_post_id='102319325030447_111', published_at=%s WHERE id=%s",
+                    (now, t1["id"]),
+                )
+                cur.execute(
+                    f"UPDATE `{shadow_map['social_post_targets']}` SET state='published', external_post_id='102319325030447_222', published_at=%s WHERE id=%s",
+                    (now, t2_fb["id"]),
+                )
+                cur.execute(
+                    f"UPDATE `{shadow_map['social_post_targets']}` SET state='published', external_post_id='zoa_live_222', published_at=%s WHERE id=%s",
+                    (now, t2_zoa["id"]),
+                )
+                # Simulate an exhausted failed delete job on t1 (previous bug!)
+                cur.execute(
+                    f"INSERT INTO `{shadow_map['social_jobs']}` "
+                    "(`target_id`, `account_id`, `job_type`, `state`, `available_at`, `attempt_count`, "
+                    "`max_attempts`, `idempotency_key`, `last_error_code`, `created_at`, `updated_at`) "
+                    "VALUES (%s, %s, 'delete', 'failed', %s, 1, 4, %s, 'manual_required', %s, %s)",
+                    (
+                        t1["id"],
+                        fb_acc,
+                        now,
+                        f"delete:target:{t1['id']}:ext:102319325030447_111",
+                        now,
+                        now,
+                    ),
+                )
+                conn.commit()
+
+            # 1) Retrying POST /targets/{t1}/delete after failed job MUST NOT hit 409 idempotency_key_exhausted,
+            # and worker executing FacebookPageProvider.delete() on (#10) Object does not exist MUST succeed!
+            r_del_retry = asyncio.run(
+                _req(app_inst, "POST", f"/api/admin/social/targets/{t1['id']}/delete", {"confirmed": True})
+            )
+            self.assertEqual(r_del_retry.status_code, 202, r_del_retry.text)
+            retry_job_id = r_del_retry.json()["job_id"]
+
+            meta_err10_msg = (
+                "(#10) Object does not exist, cannot be loaded due to missing permission or reviewable feature, "
+                "or does not support this operation. This endpoint requires the 'pages_read_engagement' permission."
+            )
+
+            def mock_fb_deleted_with_live_page(url: str, **kw: Any) -> SocialHTTPResponse:
+                if "/102319325030447/published_posts" in url:
+                    return SocialHTTPResponse(200, {}, {"data": [{"id": "102319325030447_999"}]})
+                if "/102319325030447?" in url:
+                    return SocialHTTPResponse(200, {}, {"id": "102319325030447", "name": "Công ty cổ phần Titkul"})
+                return SocialHTTPResponse(400, {}, {"error": {"code": 10, "message": meta_err10_msg}})
+
+            worker = SocialWorker(
+                connection_factory=sota_app.connection,
+                table_name_fn=shadow_table_fn,
+                safe_upload_path_fn=safe_fn,
+                upload_root_fn=lambda: self.root,
+                audit_log_fn=write_social_audit_log,
+                allowed_media_buckets=frozenset({"social"}),
+                worker_id="fb-del10-worker",
+            )
+            with sota_app.connection() as conn, conn.cursor() as cur:
+                cur.execute(
+                    f"UPDATE `{shadow_map['social_jobs']}` SET state='running', locked_by='fb-del10-worker', lease_until=%s WHERE id=%s",
+                    (now + timedelta(seconds=60), retry_job_id),
+                )
+                conn.commit()
+                cur.execute(f"SELECT * FROM `{shadow_map['social_jobs']}` WHERE id=%s", (retry_job_id,))
+                claimed_del_job = cur.fetchone()
+
+            with patch("social_providers.facebook_page.safe_provider_json_request", side_effect=mock_fb_deleted_with_live_page):
+                w_res = worker.process_claimed_job(claimed_del_job)
+            self.assertEqual(w_res["state"], "succeeded")
+
+            # Deleting parent post p1 with force_local=true succeeds cleanly without 409 api_delete_available!
+            r_del_p1 = asyncio.run(_req(app_inst, "DELETE", f"/api/admin/social/posts/{p1['id']}?force_local=true"))
+            self.assertEqual(r_del_p1.status_code, 200, r_del_p1.text)
+
+            # 2) Guard: If published_posts ALSO fails with #10 (genuine missing pages_read_engagement!),
+            # sync-status on t2_fb MUST raise 409 permission_missing and NEVER soft-delete!
+            def mock_fb_genuine_missing_read_perm(url: str, **kw: Any) -> SocialHTTPResponse:
+                if "/102319325030447?" in url:
+                    return SocialHTTPResponse(200, {}, {"id": "102319325030447", "name": "Công ty cổ phần Titkul"})
+                return SocialHTTPResponse(400, {}, {"error": {"code": 10, "message": meta_err10_msg}})
+
+            with patch("social_providers.facebook_page.safe_provider_json_request", side_effect=mock_fb_genuine_missing_read_perm):
+                r_perm_err = asyncio.run(_req(app_inst, "POST", f"/api/admin/social/targets/{t2_fb['id']}/sync-status"))
+            self.assertEqual(r_perm_err.status_code, 409)
+            self.assertEqual(r_perm_err.json()["code"], "permission_missing")
+
+            # 3) Now with live published_posts proving pages_read_engagement is valid, sync-status on t2_fb
+            # detects outcome == "remote_deleted" and populates state_group=remote_deleted filter!
+            with patch("social_providers.facebook_page.safe_provider_json_request", side_effect=mock_fb_deleted_with_live_page):
+                r_sync_del = asyncio.run(_req(app_inst, "POST", f"/api/admin/social/targets/{t2_fb['id']}/sync-status"))
+            self.assertEqual(r_sync_del.status_code, 200, r_sync_del.text)
+            self.assertEqual(r_sync_del.json()["sync_summary"]["outcome"], "remote_deleted")
+
+            rem_filter = asyncio.run(_req(app_inst, "GET", "/api/admin/social/publications?state_group=remote_deleted")).json()
+            self.assertEqual(rem_filter["summary"]["remote_deleted"], 1)
+            self.assertEqual([it["id"] for it in rem_filter["items"]], [t2_fb["id"]])
+
+            # 4) Confirming the post-sync Delete Dialog calls DELETE /api/admin/social/targets/{t2_fb}?force_local=true:
+            # removes t2_fb from Sota while keeping sibling live Zalo OA target t2_zoa 100% intact!
+            r_purge_fb = asyncio.run(
+                _req(app_inst, "DELETE", f"/api/admin/social/targets/{t2_fb['id']}?force_local=true")
+            )
+            self.assertEqual(r_purge_fb.status_code, 200, r_purge_fb.text)
+            self.assertFalse(r_purge_fb.json()["post_deleted"])
+
+            rem_after = asyncio.run(_req(app_inst, "GET", "/api/admin/social/publications?state_group=remote_deleted")).json()
+            self.assertEqual(rem_after["summary"]["remote_deleted"], 0)
+            p2_after = asyncio.run(_req(app_inst, "GET", f"/api/admin/social/posts/{p2['id']}")).json()
+            self.assertEqual([t["id"] for t in p2_after["targets"]], [t2_zoa["id"]])
+            self.assertEqual(p2_after["targets"][0]["state"], "published")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1161,6 +1161,13 @@ def create_social_share_router(
                 media_types=media_types,
                 safe_upload_path_fn=safe_upload_path_fn,
             )
+            if len(verified_media) > 10:
+                raise SocialAPIError(
+                    status_code=422,
+                    code="invalid_media",
+                    message="Kênh Zalo cá nhân chỉ hỗ trợ tối đa 10 tệp đính kèm mỗi bài.",
+                    platform="zalo_personal",
+                )
 
             raw_token, token_hash = generate_one_time_token(32)
             now = utc_now()

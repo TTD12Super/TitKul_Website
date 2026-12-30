@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import html
+from html.parser import HTMLParser
 import os
 import re
 import urllib.parse
@@ -59,6 +61,62 @@ _ZALO_PENDING_KEYWORDS = (
     "đang xử lý",
     "chưa hoàn tất",
 )
+
+
+_ZALO_HTML_TAG_RE = re.compile(
+    r"</?(?:p|div|br|span|strong|b|em|i|u|s|a|ul|ol|li|h[1-6]|blockquote|article|section|hr)\b[^>]*>",
+    re.IGNORECASE,
+)
+
+
+class _ZaloHtmlToTextParser(HTMLParser):
+    _BLOCK_END_TAGS = frozenset(
+        {"p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "article", "section"}
+    )
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._chunks: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        _ = attrs
+        ltag = tag.lower()
+        if ltag == "br":
+            self._chunks.append("\n")
+        elif ltag == "hr":
+            self._chunks.append("\n\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in self._BLOCK_END_TAGS:
+            self._chunks.append("\n\n")
+
+    def handle_data(self, data: str) -> None:
+        if data:
+            self._chunks.append(data.replace("\u00a0", " "))
+
+    def get_text(self) -> str:
+        raw = "".join(self._chunks).replace("\r\n", "\n").replace("\r", "\n")
+        lines = [ln.strip() for ln in raw.split("\n")]
+        collapsed = "\n".join(lines)
+        collapsed = re.sub(r"\n{3,}", "\n\n", collapsed)
+        return collapsed.strip()
+
+
+def zalo_html_to_plain_text(value: str | None) -> str:
+    """
+    Convert HTML-wrapped text blocks returned by Zalo OA `/v2.0/article/getdetail`
+    (e.g. `<p>Đoạn 1</p>`, `<p>Dòng 1<br>Dòng 2</p>`) back into clean plain text
+    without corrupting plain-text posts that contain literal `<` comparisons.
+    """
+    if not value:
+        return ""
+    raw = str(value)
+    if not _ZALO_HTML_TAG_RE.search(raw):
+        return raw.strip()
+    parser = _ZaloHtmlToTextParser()
+    parser.feed(html.unescape(raw))
+    parser.close()
+    return parser.get_text()
 
 
 def _collapse_inline_ws(value: str) -> str:
@@ -558,8 +616,9 @@ class ZaloOAProvider:
         if "body_text" in payload and payload["body_text"] is not None:
             if not isinstance(payload["body_text"], str) or len(payload["body_text"]) > 20000:
                 raise SocialAPIError(422, "invalid_body_text", "Nội dung riêng cho Zalo OA không hợp lệ.", platform=self.platform)
-            if payload["body_text"].strip():
-                cleaned["body_text"] = payload["body_text"].strip()
+            norm_body = zalo_html_to_plain_text(payload["body_text"])
+            if norm_body:
+                cleaned["body_text"] = norm_body
 
         if "image_captions" in payload and payload["image_captions"] is not None:
             raw_caps = payload["image_captions"]
@@ -620,6 +679,13 @@ class ZaloOAProvider:
             # Whenever explicit ordered media is attached, never let a stale cover_photo_url override image #1.
             if normalized_target_media and "cover_photo_url" not in payload:
                 cleaned.pop("cover_photo_url", None)
+        elif len(media) > 10:
+            raise SocialAPIError(
+                422,
+                "invalid_media",
+                "Kênh Zalo OA chỉ hỗ trợ tối đa 10 tệp đính kèm mỗi bài.",
+                platform=self.platform,
+            )
 
         if "remote_video_id" in payload and payload["remote_video_id"] is not None:
             if not isinstance(payload["remote_video_id"], str) or len(payload["remote_video_id"].strip()) > 128:
@@ -654,7 +720,7 @@ class ZaloOAProvider:
 
     def _build_video_article_body(self, payload: PublishPayload, *, video_id: str) -> dict[str, Any]:
         opts = payload.platform_options or {}
-        body_content = str(opts.get("body_text") or payload.body_text or "").strip()
+        body_content = zalo_html_to_plain_text(str(opts.get("body_text") or payload.body_text or ""))
         title = derive_zalo_oa_title(
             opts.get("title") if isinstance(opts.get("title"), str) else None,
             payload.title,
@@ -907,7 +973,7 @@ class ZaloOAProvider:
                 platform=self.platform,
             )
 
-        body_content = str(opts.get("body_text") or payload.body_text or "").strip()
+        body_content = zalo_html_to_plain_text(str(opts.get("body_text") or payload.body_text or ""))
         if not body_content:
             raise SocialAPIError(
                 status_code=422,
@@ -1281,7 +1347,7 @@ class ZaloOAProvider:
                         continue
                     btype = str(blk.get("type") or "").strip().lower()
                     if btype == "text":
-                        txt = str(blk.get("content") or "").strip()
+                        txt = zalo_html_to_plain_text(str(blk.get("content") or ""))
                         if txt:
                             text_paras.append(txt)
                     elif btype == "image":

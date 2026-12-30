@@ -235,6 +235,7 @@ NEWS_CONFIG: dict[str, dict[str, Any]] = {
     },
     "tin-tuc": {
         "title_main": "Tin tức",
+        "sites": True,
         "bucket": "news",
         "api_base": "/api/content/news",
         "gallery_api": "/api/galleries",
@@ -513,6 +514,7 @@ NEWS_CONFIG: dict[str, dict[str, Any]] = {
     },
     "case-study": {
         "title_main": "Case Study",
+        "sites": False,
         "bucket": "news",
         "api_base": "/api/content/news",
         "gallery_api": "/api/galleries",
@@ -565,7 +567,186 @@ NEWS_CONFIG: dict[str, dict[str, Any]] = {
             },
         },
     },
+    "case-study-mamnon": {
+        "title_main": "Case Study Mầm non",
+        "sites": False,
+        "bucket": "news",
+        "api_base": "/api/content/case-study-mamnon",
+        "gallery_api": "/api/galleries",
+        "check": {"noibat": "Nổi bật"},
+        "dropdown": False,
+        "list": False,
+        "cat": False,
+        "item": False,
+        "sub": False,
+        "view": True,
+        "slug": True,
+        "copy": True,
+        "copy_image": False,
+        "images": True,
+        "show_images": True,
+        "mota": True,
+        "mota_cke": False,
+        "noidung": True,
+        "noidung_cke": True,
+        "diachi": True,
+        "nghenghiep": True,
+        "link": True,
+        "seo": True,
+        "width": 760,
+        "height": 510,
+        "thumb": "760x510x1",
+        "img_type": CASE_STUDY_IMG_TYPE,
+        "gallery": {
+            "stats": {
+                "title_main_photo": "Số liệu nổi bật",
+                "title_sub_photo": "Mỗi dòng = 1 số liệu (tối đa 3 chip)",
+                "number_photo": 3,
+                "tieude_photo": True,
+                "video_photo": True,
+                "video_label": "Giá trị số liệu",
+            },
+            "quote": {
+                "title_main_photo": "Trích dẫn nhận xét",
+                "title_sub_photo": "Lời nhận xét từ giáo viên / hiệu trưởng mầm non",
+                "number_photo": 1,
+                "tieude_photo": True,
+                "video_photo": True,
+                "video_label": "Tác giả",
+            },
+            "case-study": {
+                "title_main_photo": "Ảnh minh họa triển khai",
+                "title_sub_photo": "Screenshots, ảnh giao diện, ảnh triển khai tại trường mầm non (tối đa 5)",
+                "number_photo": 5,
+                "tieude_photo": True,
+            },
+        },
+    },
+    "case-study-phothong": {
+        "title_main": "Case Study Phổ thông",
+        "sites": False,
+        "bucket": "news",
+        "api_base": "/api/content/case-study-phothong",
+        "gallery_api": "/api/galleries",
+        "check": {"noibat": "Nổi bật"},
+        "dropdown": False,
+        "list": False,
+        "cat": False,
+        "item": False,
+        "sub": False,
+        "view": True,
+        "slug": True,
+        "copy": True,
+        "copy_image": False,
+        "images": True,
+        "show_images": True,
+        "mota": True,
+        "mota_cke": False,
+        "noidung": True,
+        "noidung_cke": True,
+        "diachi": True,
+        "nghenghiep": True,
+        "link": True,
+        "seo": True,
+        "width": 760,
+        "height": 510,
+        "thumb": "760x510x1",
+        "img_type": CASE_STUDY_IMG_TYPE,
+        "gallery": {
+            "stats": {
+                "title_main_photo": "Số liệu nổi bật",
+                "title_sub_photo": "Mỗi dòng = 1 số liệu (tối đa 3 chip)",
+                "number_photo": 3,
+                "tieude_photo": True,
+                "video_photo": True,
+                "video_label": "Giá trị số liệu",
+            },
+            "quote": {
+                "title_main_photo": "Trích dẫn nhận xét",
+                "title_sub_photo": "Lời nhận xét từ giáo viên / hiệu trưởng phổ thông",
+                "number_photo": 1,
+                "tieude_photo": True,
+                "video_photo": True,
+                "video_label": "Tác giả",
+            },
+            "case-study": {
+                "title_main_photo": "Ảnh minh họa triển khai",
+                "title_sub_photo": "Screenshots, ảnh giao diện, ảnh triển khai tại trường phổ thông (tối đa 5)",
+                "number_photo": 5,
+                "tieude_photo": True,
+            },
+        },
+    },
 }
+
+# ---------------------------------------------------------------------------
+# Dedicated per-website user-guide (HDSD) collections. Each row lives in
+# `table_news` with its own `type`, and the public websites render it with
+# their own design. Column mapping (no schema change):
+#   diachi     -> product key       nghenghiep -> audience label
+#   link       -> external URL      video      -> uploaded file in upload/file
+# ---------------------------------------------------------------------------
+GUIDE_AUDIENCES: list[str] = [
+    "Ban Giám Hiệu",
+    "Giáo viên",
+    "Phụ huynh",
+    "Học sinh",
+    "Giáo viên & Phụ huynh",
+    "Tài liệu chung",
+]
+GUIDE_PRODUCT_LABELS: dict[str, str] = {
+    "website": "Website Quản Lý Trường Học",
+    "miniapp": "TITKUL Zalo MiniApp",
+    "h2school": "Ứng dụng H2School",
+    "hdschool": "Ứng dụng HDSchool",
+}
+GUIDE_SITE_TYPES: dict[str, dict[str, Any]] = {
+    "guide-main": {"site": "main", "title": "HDSD Web chính", "products": ["website", "miniapp", "hdschool", "h2school"]},
+    "guide-mamnon": {"site": "mamnon", "title": "HDSD Mầm non", "products": ["website", "miniapp", "h2school"]},
+    "guide-phothong": {"site": "phothong", "title": "HDSD Phổ thông", "products": ["website", "miniapp", "hdschool"]},
+}
+
+
+def _guide_config(type_key: str) -> dict[str, Any]:
+    meta = GUIDE_SITE_TYPES[type_key]
+    return {
+        "title_main": meta["title"],
+        "sites": False,
+        "guide": True,
+        "guide_site": meta["site"],
+        "guide_products": [{"key": k, "label": GUIDE_PRODUCT_LABELS[k]} for k in meta["products"]],
+        "guide_audiences": list(GUIDE_AUDIENCES),
+        "bucket": "news",
+        "file_bucket": "file",
+        "api_base": "/api/content/news",
+        "check": {},
+        "dropdown": False,
+        "list": False,
+        "cat": False,
+        "item": False,
+        "sub": False,
+        "view": False,
+        "slug": False,
+        "copy": True,
+        "copy_image": False,
+        "images": True,
+        "show_images": True,
+        "mota": True,
+        "mota_cke": False,
+        "noidung": False,
+        "noidung_cke": False,
+        "seo": False,
+        "width": 480,
+        "height": 320,
+        "thumb": "480x320x1",
+        "img_type": DEFAULT_RASTER_IMG_TYPE,
+        "gallery": {},
+    }
+
+
+for _guide_type in GUIDE_SITE_TYPES:
+    NEWS_CONFIG[_guide_type] = _guide_config(_guide_type)
+
 
 STATIC_CONFIG: dict[str, dict[str, Any]] = {
     "gioi-thieu": {
@@ -1288,7 +1469,11 @@ def _build_sidebar(runtime_flags: dict[str, Any]) -> list[dict[str, Any]]:
             "kind": "link",
             "module": "news",
             "type": news_type,
-            "api": f"/api/content/news?type={news_type}",
+            "api": (
+                f"/api/content/news?type={news_type}"
+                if news_meta.get("api_base") == "/api/content/news"
+                else news_meta.get("api_base", f"/api/content/news?type={news_type}")
+            ),
         }
         for news_type, news_meta in NEWS_CONFIG.items()
         if news_type not in disabled_news and not news_meta.get("dropdown")
@@ -1599,6 +1784,15 @@ def _build_sidebar(runtime_flags: dict[str, Any]) -> list[dict[str, Any]]:
     return sidebar
 
 
+# Websites that share Sota news / case study. Order = display order in the admin form.
+PUBLIC_SITES_CONFIG: list[dict[str, str]] = [
+    {"code": "main", "label": "Website chính TITKUL"},
+    {"code": "mamnon", "label": "Website Mầm non"},
+    {"code": "phothong", "label": "Website Phổ thông (cấp 1-2-3)"},
+]
+PUBLIC_SITE_CODES: tuple[str, ...] = tuple(item["code"] for item in PUBLIC_SITES_CONFIG)
+
+
 def build_admin_module_config(*, runtime_flags: dict[str, Any]) -> dict[str, Any]:
     safe_flags = {key: bool(val) for key, val in runtime_flags.items()}
     payload: dict[str, Any] = {
@@ -1607,6 +1801,7 @@ def build_admin_module_config(*, runtime_flags: dict[str, Any]) -> dict[str, Any
         "auth_model": AUTH_MODEL_CONFIG,
         "runtime_flags": safe_flags,
         "media": MEDIA_CONFIG,
+        "public_sites": PUBLIC_SITES_CONFIG,
         "modules": {
             "groups": GROUPS_CONFIG,
             "product": PRODUCT_CONFIG,

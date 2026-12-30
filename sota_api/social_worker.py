@@ -47,6 +47,7 @@ from social_security import (
     utc_now,
 )
 from social_video_probe import probe_video_file, validate_video_for_platform
+from tiktok_media_reshape import reshape_image_for_tiktok, reshape_video_for_tiktok
 from social_media_storage import (
     R2StorageConfigurationError,
     R2StorageUploadError,
@@ -907,7 +908,18 @@ class SocialWorker:
         *,
         platform: str,
         abort_event: threading.Event | None = None,
+        platform_options: dict[str, Any] | None = None,
     ) -> tuple[MediaAssetRef, ...]:
+        opts = platform_options or {}
+        max_platform_items = 35 if platform == "tiktok" else 10
+        if len(raw_media_list) > max_platform_items:
+            raise SocialAPIError(
+                status_code=422,
+                code="too_many_media_items",
+                message=f"Kênh {platform} chỉ hỗ trợ tối đa {max_platform_items} tệp đính kèm mỗi bài.",
+                retryable=False,
+                platform=platform,
+            )
         refs: list[MediaAssetRef] = []
         for item in raw_media_list:
             if abort_event is not None and abort_event.is_set():
@@ -944,33 +956,58 @@ class SocialWorker:
             raw_alt = item.get("alt_text")
             item_alt = raw_alt.strip()[:300] if isinstance(raw_alt, str) and raw_alt.strip() else None
 
-            # F2 invariant: Videos on Zalo OA & Facebook stream directly from local disk in O(1) RAM
-            # WITHOUT uploading to Cloudflare R2!
-            if is_video_file and platform in {"zalo_oa", "facebook_page"}:
+            # F2 & M1.1 invariant: Videos on Zalo OA, Facebook & TikTok stream directly from local disk
+            # in O(1) RAM WITHOUT uploading to Cloudflare R2!
+            if is_video_file and platform in {"zalo_oa", "facebook_page", "tiktok"}:
                 vmeta = probe_video_file(resolved)
                 validate_video_for_platform(vmeta, platform)
-                sha = hashlib.sha256()
-                with resolved.open("rb") as vf:
-                    while True:
-                        vchunk = vf.read(1024 * 1024)
-                        if not vchunk:
-                            break
-                        sha.update(vchunk)
-                refs.append(
-                    MediaAssetRef(
+
+                eff_v_bucket = bucket
+                eff_v_filename = filename
+                eff_v_path = resolved
+                eff_v_sha256: str | None = None
+
+                if platform == "tiktok":
+                    req_v_mode = str(opts.get("reshape_video_mode") or "keep").strip() or "keep"
+                    reshaped_vid = reshape_video_for_tiktok(
+                        resolved,
+                        upload_root=self._upload_root(),
                         bucket=bucket,
                         filename=filename,
+                        mode=req_v_mode,
+                    )
+                    eff_v_bucket = reshaped_vid.bucket
+                    eff_v_filename = reshaped_vid.filename
+                    eff_v_path = reshaped_vid.path
+                    eff_v_sha256 = reshaped_vid.sha256
+                    if reshaped_vid.reshaped:
+                        vmeta = probe_video_file(eff_v_path)
+
+                if eff_v_sha256 is None:
+                    sha = hashlib.sha256()
+                    with eff_v_path.open("rb") as vf:
+                        while True:
+                            vchunk = vf.read(1024 * 1024)
+                            if not vchunk:
+                                break
+                            sha.update(vchunk)
+                    eff_v_sha256 = sha.hexdigest()
+
+                refs.append(
+                    MediaAssetRef(
+                        bucket=eff_v_bucket,
+                        filename=eff_v_filename,
                         mime_type=vmeta.mime_type,
                         media_kind="video",
                         size_bytes=vmeta.size_bytes,
-                        sha256=sha.hexdigest(),
+                        sha256=eff_v_sha256,
                         width=vmeta.width,
                         height=vmeta.height,
                         public_url=None,
                         caption=item_caption,
                         alt_text=item_alt,
                         role=None,
-                        local_path=str(resolved),
+                        local_path=str(eff_v_path),
                         duration_sec=vmeta.duration_sec,
                         video_codec=vmeta.video_codec,
                     )
@@ -982,6 +1019,7 @@ class SocialWorker:
             mime_type = str(item.get("mime_type") or "image/jpeg")
 
             eff_bucket, eff_filename, eff_bytes = bucket, filename, raw_bytes
+            eff_local_path = resolved
             eff_width = int(item["width"]) if isinstance(item.get("width"), int) else None
             eff_height = int(item["height"]) if isinstance(item.get("height"), int) else None
 
@@ -1014,11 +1052,23 @@ class SocialWorker:
                 eff_bucket, eff_filename, eff_bytes, mime_type, eff_width, eff_height = (
                     self._ensure_zalo_oa_16x9_image_if_needed(bucket, filename, raw_bytes, mime_type)
                 )
-            elif platform == "tiktok" and media_kind == "image" and Path(filename).suffix.lower() == ".png":
-                eff_bucket, eff_filename, eff_bytes = self._convert_png_to_tiktok_jpeg_if_needed(
-                    bucket, filename, raw_bytes
+            elif platform == "tiktok" and media_kind == "image":
+                req_i_mode = str(opts.get("reshape_image_mode") or "keep").strip() or "keep"
+                reshaped_img = reshape_image_for_tiktok(
+                    resolved,
+                    upload_root=self._upload_root(),
+                    bucket=bucket,
+                    filename=filename,
+                    mode=req_i_mode,
                 )
-                mime_type = "image/jpeg"
+                eff_bucket = reshaped_img.bucket
+                eff_filename = reshaped_img.filename
+                eff_local_path = reshaped_img.path
+                mime_type = reshaped_img.mime_type
+                eff_width = reshaped_img.width
+                eff_height = reshaped_img.height
+                if reshaped_img.reshaped:
+                    eff_bytes = read_regular_file_nofollow(eff_local_path)
 
             try:
                 upload_media_to_r2(eff_bucket, eff_filename, eff_bytes, mime_type)
@@ -1056,7 +1106,7 @@ class SocialWorker:
                     caption=item_caption,
                     alt_text=item_alt,
                     role=item_role,
-                    local_path=str(resolved),
+                    local_path=str(eff_local_path),
                 )
             )
         return tuple(refs)
@@ -1540,6 +1590,7 @@ class SocialWorker:
                             raw_media,
                             platform=platform,
                             abort_event=lease_lost,
+                            platform_options=target_opts,
                         )
                         if lease_lost.is_set():
                             raise JobLeaseLostError(f"Worker {self.worker_id} lost lease during media upload for job #{job_id}")

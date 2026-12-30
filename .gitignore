@@ -19,8 +19,7 @@ __pycache__/
 logs/
 
 # Cache
-caches/*
-!caches/.htaccess
+caches/
 *.cache
 
 # Uploads (nếu người dùng upload ảnh)
@@ -34,6 +33,7 @@ reviewer_evidence/
 TITKUL_LandingPage_Source/
 TITKUL_LandingPage_Source.zip
 Tong_hop_hinh_anh_Titkul/
+tools/
 
 # Config chứa thông tin nhạy cảm
 config.local.php
@@ -71,6 +71,14 @@ assets/dflip/dflip/.git/
 !sota/*.png
 !public_site_react/public/assets/images/titkul/**/*.png
 !public_site_react/public/assets/images/titkul/**/*.jpg
+!public_site_mamnon/public/assets/images/**/*.png
+!public_site_mamnon/public/assets/images/**/*.jpg
+!public_site_mamnon/public/assets/images/**/*.webp
+!public_site_mamnon/public/assets/images/**/*.svg
+!public_site_phothong/public/assets/images/**/*.png
+!public_site_phothong/public/assets/images/**/*.jpg
+!public_site_phothong/public/assets/images/**/*.webp
+!public_site_phothong/public/assets/images/**/*.svg
 
 # Local FastAPI runtime data and database copy
 sota_api/.runtime/

@@ -255,7 +255,7 @@ def _is_forbidden_hostname(hostname: str) -> bool:
     return False
 
 
-def is_public_https_url(url: str) -> bool:
+def is_public_web_url(url: str, *, allow_http: bool = True) -> bool:
     if not isinstance(url, str) or not url.strip():
         return False
     raw = url.strip()
@@ -263,21 +263,43 @@ def is_public_https_url(url: str) -> bool:
         return False
     try:
         parsed = urllib.parse.urlsplit(raw)
+        scheme = parsed.scheme.lower()
         hostname = (parsed.hostname or "").rstrip(".")
         port = parsed.port
     except ValueError:
         return False
+    allowed_schemes = {"https", "http"} if allow_http else {"https"}
     if (
-        parsed.scheme != "https"
+        scheme not in allowed_schemes
         or not hostname
         or "%" in hostname
         or parsed.username is not None
         or parsed.password is not None
         or parsed.fragment
-        or port not in (None, 443)
     ):
         return False
+    if scheme == "https" and port not in (None, 443):
+        return False
+    if scheme == "http" and port not in (None, 80):
+        return False
     return not _is_forbidden_hostname(hostname)
+
+
+def is_public_https_url(url: str) -> bool:
+    return is_public_web_url(url, allow_http=False)
+
+
+def validate_public_web_url(url: str, *, field_name: str = "url", platform: str | None = None) -> str:
+    clean = str(url or "").strip()
+    if not is_public_web_url(clean, allow_http=True):
+        raise SocialAPIError(
+            status_code=422,
+            code="invalid_public_web_url",
+            message=f"Trường {field_name} phải là URL HTTP/HTTPS công khai hợp lệ (không trỏ vào localhost hoặc mạng nội bộ).",
+            retryable=False,
+            platform=platform,
+        )
+    return clean
 
 
 def validate_public_https_url(url: str, *, field_name: str = "url", platform: str | None = None) -> str:
@@ -458,30 +480,39 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         self._sni_hostname = sni_hostname
 
     def connect(self) -> None:
-        last_exc: OSError | None = None
-        raw_sock: socket.socket | None = None
+        last_exc: Exception | None = None
         target_port = self.port or 443
+        full_timeout = self.timeout
+        per_ip_timeout = (
+            min(float(full_timeout), 6.0)
+            if (full_timeout is not None and len(self._pinned_ips) > 1 and float(full_timeout) > 6.0)
+            else full_timeout
+        )
         for ip_str in self._pinned_ips:
             ip_obj = ipaddress.ip_address(ip_str)
             if not _is_public_ip(ip_obj):
                 raise OSError("Pinned IP is not public")
+            raw_sock: socket.socket | None = None
             try:
-                raw_sock = socket.create_connection((ip_str, target_port), self.timeout, self.source_address)
-                break
-            except OSError as exc:
+                raw_sock = socket.create_connection((ip_str, target_port), per_ip_timeout, self.source_address)
+                if self._tunnel_host:
+                    self.sock = raw_sock
+                    self._tunnel()
+                tls_sock = self._context.wrap_socket(raw_sock, server_hostname=self._sni_hostname)
+                if full_timeout is not None:
+                    tls_sock.settimeout(full_timeout)
+                self.sock = tls_sock
+                return
+            except Exception as exc:
                 last_exc = exc
-        if raw_sock is None:
-            if last_exc is not None:
-                raise last_exc
-            raise OSError("No pinned public IP available")
-        try:
-            if self._tunnel_host:
-                self.sock = raw_sock
-                self._tunnel()
-            self.sock = self._context.wrap_socket(raw_sock, server_hostname=self._sni_hostname)
-        except Exception:
-            raw_sock.close()
-            raise
+                if raw_sock is not None:
+                    try:
+                        raw_sock.close()
+                    except Exception:
+                        pass
+        if last_exc is not None:
+            raise last_exc
+        raise OSError("No pinned public IP available")
 
 
 class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
@@ -507,7 +538,36 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
         )
 
 
-def _resolve_pinned_public_ips(url: str, *, allowed_hosts: frozenset[str] | None, platform: str) -> tuple[str, list[str]]:
+def _hostname_matches_allowlist(
+    hostname: str,
+    *,
+    allowed_hosts: frozenset[str] | None,
+    allowed_host_suffixes: tuple[str, ...] | None,
+) -> bool:
+    if allowed_hosts is None and allowed_host_suffixes is None:
+        return True
+    if allowed_hosts is not None and hostname in allowed_hosts:
+        return True
+    if allowed_host_suffixes is not None:
+        for raw_suf in allowed_host_suffixes:
+            clean_suf = str(raw_suf or "").lower().rstrip(".")
+            if not clean_suf:
+                continue
+            if clean_suf.startswith("."):
+                if hostname.endswith(clean_suf) and len(hostname) > len(clean_suf):
+                    return True
+            elif hostname == clean_suf:
+                return True
+    return False
+
+
+def _resolve_pinned_public_ips(
+    url: str,
+    *,
+    allowed_hosts: frozenset[str] | None,
+    platform: str,
+    allowed_host_suffixes: tuple[str, ...] | None = None,
+) -> tuple[str, list[str]]:
     if not is_public_https_url(url):
         raise SocialAPIError(
             status_code=422,
@@ -518,7 +578,11 @@ def _resolve_pinned_public_ips(url: str, *, allowed_hosts: frozenset[str] | None
         )
     parsed = urllib.parse.urlsplit(url)
     hostname = (parsed.hostname or "").lower().rstrip(".")
-    if allowed_hosts is not None and hostname not in allowed_hosts:
+    if not _hostname_matches_allowlist(
+        hostname,
+        allowed_hosts=allowed_hosts,
+        allowed_host_suffixes=allowed_host_suffixes,
+    ):
         raise SocialAPIError(
             status_code=422,
             code="disallowed_provider_host",
@@ -572,6 +636,8 @@ def _resolve_pinned_public_ips(url: str, *, allowed_hosts: frozenset[str] | None
             retryable=True,
             platform=platform,
         )
+    # Prefer IPv4 before IPv6 so broken local IPv6 routes do not stall TLS handshakes
+    pinned_ips.sort(key=lambda ip_s: 0 if isinstance(ipaddress.ip_address(ip_s), ipaddress.IPv4Address) else 1)
     return hostname, pinned_ips
 
 
@@ -613,7 +679,7 @@ def safe_provider_json_request(
         req_headers.setdefault("Content-Type", "application/json; charset=utf-8")
         encoded_body = json.dumps(json_body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     elif form_body is not None:
-        req_headers.setdefault("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
+        req_headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
         encoded_body = urllib.parse.urlencode(
             {k: str(v) for k, v in form_body.items() if v is not None}
         ).encode("utf-8")
@@ -869,6 +935,165 @@ def safe_provider_multipart_request(
                     retryable=status_code >= 500,
                     platform=platform,
                 )
+
+    return SocialHTTPResponse(
+        status_code=status_code,
+        headers=resp_headers,
+        data=parsed_json,
+        retry_after_seconds=_parse_retry_after(resp_headers.get("retry-after")),
+    )
+
+
+def safe_provider_chunk_put_request(
+    url: str,
+    *,
+    file_path: str,
+    slice_start: int,
+    slice_length: int,
+    total_size: int,
+    content_type: str,
+    allowed_hosts: frozenset[str] | None = None,
+    allowed_host_suffixes: tuple[str, ...] | None = None,
+    headers: dict[str, str] | None = None,
+    platform: str,
+    timeout: float = 180.0,
+    max_bytes: int = MAX_SOCIAL_RESPONSE_BYTES,
+) -> SocialHTTPResponse:
+    """
+    Stream a binary slice via HTTPS PUT directly from disk in O(1) RAM (256 KiB buffers)
+    over SSRF-pinned public IPs (`_PinnedHTTPSConnection`), setting `Content-Range`
+    and never forwarding `Authorization` headers to pre-signed upload endpoints.
+    """
+    sni_hostname, pinned_ips = _resolve_pinned_public_ips(
+        url,
+        allowed_hosts=allowed_hosts,
+        allowed_host_suffixes=allowed_host_suffixes,
+        platform=platform,
+    )
+    parsed = urllib.parse.urlsplit(url)
+    target_path = parsed.path or "/"
+    if parsed.query:
+        target_path = f"{target_path}?{parsed.query}"
+    port = parsed.port or 443
+
+    st_size = os.path.getsize(file_path)
+    if (
+        total_size <= 0
+        or slice_length <= 0
+        or slice_start < 0
+        or slice_start + slice_length > total_size
+        or slice_start + slice_length > st_size
+    ):
+        raise ValueError("Invalid chunk PUT byte range")
+
+    slice_end = slice_start + slice_length - 1
+    req_headers: dict[str, str] = {
+        "User-Agent": "TITKUL-SotaSocial/1.0",
+        "Content-Type": content_type,
+        "Content-Length": str(slice_length),
+        "Content-Range": f"bytes {slice_start}-{slice_end}/{total_size}",
+    }
+    if headers:
+        for hk, hv in headers.items():
+            if hk.strip().lower() == "authorization":
+                continue
+            req_headers[hk] = hv
+
+    tls_ctx = ssl.create_default_context()
+    tls_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    conn = _PinnedHTTPSConnection(
+        sni_hostname,
+        port=port,
+        pinned_ips=tuple(pinned_ips),
+        sni_hostname=sni_hostname,
+        timeout=timeout,
+        context=tls_ctx,
+    )
+
+    status_code = 0
+    resp_headers: dict[str, str] = {}
+    raw_bytes = b""
+    try:
+        conn.connect()
+        conn.putrequest("PUT", target_path)
+        for hk, hv in req_headers.items():
+            conn.putheader(hk, hv)
+        conn.endheaders()
+
+        sent = 0
+        with open(file_path, "rb") as fp:
+            fp.seek(slice_start)
+            while sent < slice_length:
+                to_read = min(256 * 1024, slice_length - sent)
+                chunk = fp.read(to_read)
+                if not chunk:
+                    break
+                conn.send(chunk)
+                sent += len(chunk)
+
+        if sent != slice_length:
+            raise SocialAPIError(
+                status_code=502,
+                code="provider_chunk_short_read",
+                message="Không đọc đủ dữ liệu tệp video cục bộ khi gửi chunk.",
+                retryable=True,
+                platform=platform,
+            )
+
+        resp = conn.getresponse()
+        status_code = int(resp.status)
+        resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+        if 300 <= status_code < 400:
+            raise SocialAPIError(
+                status_code=502,
+                code="provider_redirect_blocked",
+                message="Từ chối chuyển hướng HTTP không mong đợi khi tải chunk video lên mạng xã hội.",
+                retryable=False,
+                platform=platform,
+            )
+        raw_bytes = resp.read(max_bytes + 1)
+    except SocialAPIError:
+        raise
+    except (TimeoutError, socket.timeout) as exc:
+        raise SocialAPIError(
+            status_code=502,
+            code="provider_timeout",
+            message="Tải chunk video lên máy chủ mạng xã hội bị quá thời gian chờ.",
+            retryable=True,
+            platform=platform,
+        ) from exc
+    except (ssl.SSLError, OSError, http.client.HTTPException) as exc:
+        raise SocialAPIError(
+            status_code=502,
+            code="provider_network_error",
+            message=f"Lỗi mạng khi tải chunk video lên máy chủ mạng xã hội: {redact_sensitive_text(str(exc), max_len=140)}",
+            retryable=True,
+            platform=platform,
+        ) from None
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    if len(raw_bytes) > max_bytes:
+        raise SocialAPIError(
+            status_code=502,
+            code="provider_response_too_large",
+            message="Phản hồi từ máy chủ tải tệp mạng xã hội vượt giới hạn 2 MB.",
+            retryable=False,
+            platform=platform,
+        )
+
+    parsed_json: dict[str, Any] = {}
+    if raw_bytes.strip():
+        try:
+            decoded = json.loads(raw_bytes.decode("utf-8"))
+            parsed_json = decoded if isinstance(decoded, dict) else {"data": decoded}
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            parsed_json = {
+                "raw_text": redact_sensitive_text(raw_bytes.decode("utf-8", errors="replace"), max_len=200)
+            }
 
     return SocialHTTPResponse(
         status_code=status_code,
@@ -1301,4 +1526,30 @@ class FakeTestSocialProvider:
             "title": f"Chi tiết bài {post_id}",
             "status": "show",
             "external_url": f"https://example.com/{self.platform}/{post_id}",
+        }
+
+    def list_commercial_music(
+        self,
+        *,
+        region_code: str = "VN",
+        time_window: int = 7,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        self._ensure_test_mode_allowed()
+        if self.platform != "tiktok":
+            raise SocialAPIError(409, "unsupported", "Chỉ hỗ trợ kho nhạc thương mại cho TikTok.", platform=self.platform)
+        return {
+            "available": True,
+            "region_code": str(region_code or "VN").upper()[:8],
+            "time_window": int(time_window),
+            "items": [
+                {
+                    "song_clip_id": "test_cml_clip_001",
+                    "title": "Upbeat Commercial Track",
+                    "artist": "TikTok Studio Sound",
+                    "duration_sec": 30,
+                    "preview_url": "https://cdn.tiktokapis.com/cml/test_preview_001.mp3",
+                    "cover_url": "https://cdn.tiktokapis.com/cml/test_cover_001.jpg",
+                }
+            ][: max(1, int(limit))],
         }

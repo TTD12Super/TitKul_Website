@@ -15,6 +15,7 @@ import {
   GripVertical,
   Loader2,
   Replace,
+  Star,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -39,7 +40,8 @@ export interface MediaUploadSlot {
   error?: string;
 }
 
-const MAX_MEDIA_SLOTS = 10;
+export const DEFAULT_MAX_MEDIA_SLOTS = 10;
+export const TIKTOK_MAX_MEDIA_SLOTS = 35;
 const SLOT_DND_MIME = "application/x-sota-media-slot";
 const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif)$/i;
 const VIDEO_EXT_RE = /\.(mp4|mov|webm)$/i;
@@ -51,8 +53,12 @@ function makeSlotId(): string {
   return `slot_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function normalizeMediaItems(raw: unknown): EditableSocialMediaItem[] {
+export function normalizeMediaItems(
+  raw: unknown,
+  maxItems: number = TIKTOK_MAX_MEDIA_SLOTS
+): EditableSocialMediaItem[] {
   if (!Array.isArray(raw)) return [];
+  const cap = Math.max(1, Math.min(TIKTOK_MAX_MEDIA_SLOTS, Math.trunc(maxItems)));
   const out: EditableSocialMediaItem[] = [];
   const seen = new Set<string>();
   for (const entry of raw) {
@@ -76,28 +82,31 @@ export function normalizeMediaItems(raw: unknown): EditableSocialMediaItem[] {
         : null;
     out.push({ bucket, filename, media_kind: kind, caption, alt_text });
   }
-  return out.slice(0, MAX_MEDIA_SLOTS);
+  return out.slice(0, cap);
 }
 
 export function resolveTargetMediaItems(
   target: SocialTarget | null | undefined,
-  fallbackPostMedia: unknown
+  fallbackPostMedia: unknown,
+  maxItems: number = TIKTOK_MAX_MEDIA_SLOTS
 ): EditableSocialMediaItem[] {
   const pPayload = target?.platform_payload;
   if (pPayload && "media" in pPayload && Array.isArray(pPayload.media)) {
-    return normalizeMediaItems(pPayload.media);
+    return normalizeMediaItems(pPayload.media, maxItems);
   }
-  return normalizeMediaItems(fallbackPostMedia);
+  return normalizeMediaItems(fallbackPostMedia, maxItems);
 }
 
 export function serializeMediaPayload(
-  items: EditableSocialMediaItem[]
+  items: EditableSocialMediaItem[],
+  maxItems: number = TIKTOK_MAX_MEDIA_SLOTS
 ): Array<{
   bucket: string;
   filename: string;
   caption?: string;
   alt_text?: string;
 }> {
+  const cap = Math.max(1, Math.min(TIKTOK_MAX_MEDIA_SLOTS, Math.trunc(maxItems)));
   const seen = new Set<string>();
   const out: Array<{
     bucket: string;
@@ -121,7 +130,7 @@ export function serializeMediaPayload(
       ...(cleanAlt ? { alt_text: cleanAlt } : {}),
     });
   }
-  return out.slice(0, MAX_MEDIA_SLOTS);
+  return out.slice(0, cap);
 }
 
 function deriveReadyItems(slots: MediaUploadSlot[]): EditableSocialMediaItem[] {
@@ -237,12 +246,12 @@ export function useSocialMedia(initial: EditableSocialMediaItem[] = []) {
                   : existing?.caption || "",
             };
           });
-          return [...rebuiltReady, ...inFlight].slice(0, MAX_MEDIA_SLOTS);
+          return [...rebuiltReady, ...inFlight].slice(0, TIKTOK_MAX_MEDIA_SLOTS);
         });
         return;
       }
       abortAllUploads();
-      const normalized = normalizeMediaItems(nextValue);
+      const normalized = normalizeMediaItems(nextValue, TIKTOK_MAX_MEDIA_SLOTS);
       setSlots(
         normalized.map((item) => ({
           id: makeSlotId(),
@@ -276,6 +285,11 @@ export interface SocialMediaEditorProps {
   platform?: string;
   isZaloOa?: boolean;
   isFacebookPage?: boolean;
+  isTikTok?: boolean;
+  maxSlots?: number;
+  photoCoverIndex?: number;
+  onPhotoCoverIndexChange?: (nextIndex: number) => void;
+  hidePerSlotCaption?: boolean;
   allowVideo?: boolean;
   disabled?: boolean;
   lockReason?: string;
@@ -288,6 +302,11 @@ export function SocialMediaEditor({
   platform,
   isZaloOa = false,
   isFacebookPage = false,
+  isTikTok = false,
+  maxSlots,
+  photoCoverIndex = 0,
+  onPhotoCoverIndexChange,
+  hidePerSlotCaption = false,
   allowVideo = false,
   disabled = false,
   lockReason,
@@ -313,7 +332,16 @@ export function SocialMediaEditor({
   const [batchErrors, setBatchErrors] = useState<string[]>([]);
 
   const isLocked = disabled || Boolean(lockReason);
+  const effectiveMaxSlots =
+    maxSlots ??
+    (isTikTok || platform === "tiktok"
+      ? TIKTOK_MAX_MEDIA_SLOTS
+      : DEFAULT_MAX_MEDIA_SLOTS);
   const imageSlotCount = slots.filter((s) => s.item?.media_kind !== "video").length;
+  const safeTikTokCoverIdx =
+    slots.length > 0
+      ? Math.max(0, Math.min(slots.length - 1, photoCoverIndex))
+      : 0;
 
   const openFilePicker = (replaceSlotId?: string) => {
     if (isLocked) return;
@@ -448,10 +476,10 @@ export function SocialMediaEditor({
 
     const availableCapacity = replaceSlotId
       ? 1
-      : Math.max(0, MAX_MEDIA_SLOTS - slots.length);
+      : Math.max(0, effectiveMaxSlots - slots.length);
 
     if (!replaceSlotId && availableCapacity === 0) {
-      setBatchErrors([`Mỗi bài tối đa ${MAX_MEDIA_SLOTS} ảnh. Hãy xóa hoặc bấm Thay ảnh trên thẻ cần đổi.`]);
+      setBatchErrors([`Mỗi bài tối đa ${effectiveMaxSlots} ảnh. Hãy xóa hoặc bấm Thay ảnh trên thẻ cần đổi.`]);
       return;
     }
 
@@ -484,7 +512,7 @@ export function SocialMediaEditor({
 
       if (!replaceSlotId && newSlotsToAppend.length >= availableCapacity) {
         validationErrors.push(
-          `${file.name} — Vượt giới hạn tối đa ${MAX_MEDIA_SLOTS} tệp cho một bài viết.`
+          `${file.name} — Vượt giới hạn tối đa ${effectiveMaxSlots} tệp cho kênh này.`
         );
         continue;
       }
@@ -531,7 +559,7 @@ export function SocialMediaEditor({
     setBatchErrors(validationErrors);
 
     if (newSlotsToAppend.length > 0) {
-      setSlots((prev) => [...prev, ...newSlotsToAppend].slice(0, MAX_MEDIA_SLOTS));
+      setSlots((prev) => [...prev, ...newSlotsToAppend].slice(0, effectiveMaxSlots));
     }
 
     const startedEpoch = epochRef.current;
@@ -542,18 +570,32 @@ export function SocialMediaEditor({
 
   const moveSlot = (slotId: string, targetIndex: number, keepFocus = false) => {
     if (isLocked) return;
+    const fromIndex = slots.findIndex((s) => s.id === slotId);
+    if (
+      fromIndex < 0 ||
+      fromIndex === targetIndex ||
+      targetIndex < 0 ||
+      targetIndex >= slots.length
+    ) {
+      return;
+    }
+    if (onPhotoCoverIndexChange) {
+      const curCov = safeTikTokCoverIdx;
+      if (curCov === fromIndex) {
+        onPhotoCoverIndexChange(targetIndex);
+      } else if (fromIndex < curCov && targetIndex >= curCov) {
+        onPhotoCoverIndexChange(curCov - 1);
+      } else if (fromIndex > curCov && targetIndex <= curCov) {
+        onPhotoCoverIndexChange(curCov + 1);
+      }
+    }
     setSlots((prev) => {
-      const fromIndex = prev.findIndex((s) => s.id === slotId);
-      if (
-        fromIndex < 0 ||
-        fromIndex === targetIndex ||
-        targetIndex < 0 ||
-        targetIndex >= prev.length
-      ) {
+      const fIdx = prev.findIndex((s) => s.id === slotId);
+      if (fIdx < 0 || fIdx === targetIndex || targetIndex < 0 || targetIndex >= prev.length) {
         return prev;
       }
       const next = [...prev];
-      const [moved] = next.splice(fromIndex, 1);
+      const [moved] = next.splice(fIdx, 1);
       next.splice(targetIndex, 0, moved);
       return next;
     });
@@ -566,6 +608,18 @@ export function SocialMediaEditor({
 
   const removeSlot = (slotId: string) => {
     if (isLocked) return;
+    const removedIndex = slots.findIndex((s) => s.id === slotId);
+    if (removedIndex >= 0 && onPhotoCoverIndexChange) {
+      const nextLen = Math.max(0, slots.length - 1);
+      const curCov = safeTikTokCoverIdx;
+      if (nextLen === 0) {
+        onPhotoCoverIndexChange(0);
+      } else if (removedIndex < curCov) {
+        onPhotoCoverIndexChange(Math.max(0, curCov - 1));
+      } else if (curCov >= nextLen) {
+        onPhotoCoverIndexChange(nextLen - 1);
+      }
+    }
     abortSlotUpload(slotId);
     setSlots((prev) => {
       const found = prev.find((s) => s.id === slotId);
@@ -618,8 +672,10 @@ export function SocialMediaEditor({
   const resolvedTitle =
     title ||
     (isZaloOa
-      ? `Ảnh bìa & Ảnh thân bài Zalo OA (${slots.length}/${MAX_MEDIA_SLOTS})`
-      : `Hình ảnh đính kèm (${slots.length}/${MAX_MEDIA_SLOTS})`);
+      ? `Ảnh bìa & Ảnh thân bài Zalo OA (${slots.length}/${effectiveMaxSlots})`
+      : isTikTok
+      ? `Bộ Ảnh trượt TikTok Photo (${slots.length}/${effectiveMaxSlots} ảnh)`
+      : `Hình ảnh đính kèm (${slots.length}/${effectiveMaxSlots})`);
 
   return (
     <section
@@ -694,7 +750,7 @@ export function SocialMediaEditor({
           />
           <button
             type="button"
-            disabled={isLocked || slots.length >= MAX_MEDIA_SLOTS}
+            disabled={isLocked || slots.length >= effectiveMaxSlots}
             onClick={() => openFilePicker()}
             className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-slate-300 px-3.5 py-2 text-xs font-bold text-slate-800 hover:bg-slate-100 disabled:opacity-50"
           >
@@ -705,6 +761,20 @@ export function SocialMediaEditor({
       </div>
 
       {/* Platform / Lock / API Limitation Notes */}
+      {slots.length > effectiveMaxSlots && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900"
+        >
+          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+          <span>
+            Bài viết hiện có <strong>{slots.length}</strong> ảnh (vượt giới hạn tối đa{" "}
+            <strong>{effectiveMaxSlots}</strong> ảnh của kênh này). Vui lòng xóa bớt còn tối đa{" "}
+            {effectiveMaxSlots} ảnh trước khi lưu hoặc đăng trên kênh này.
+          </span>
+        </div>
+      )}
+
       {warningBanner && (
         <div
           role="status"
@@ -766,6 +836,8 @@ export function SocialMediaEditor({
               dropTargetSlotId === slot.id;
             const isCoverSlot =
               isZaloOa && idx === 0 && slot.item?.media_kind !== "video";
+            const isTikTokCoverSlot =
+              isTikTok && idx === safeTikTokCoverIdx && slot.item?.media_kind !== "video";
 
             return (
               <div
@@ -843,6 +915,8 @@ export function SocialMediaEditor({
                     ? "border-rose-300 bg-rose-50/20"
                     : isCoverSlot
                     ? "border-emerald-400 ring-1 ring-emerald-400/40"
+                    : isTikTokCoverSlot
+                    ? "border-rose-500 ring-2 ring-rose-500/25 bg-rose-50/20"
                     : "border-slate-200"
                 }`}
               >
@@ -879,12 +953,18 @@ export function SocialMediaEditor({
                   {/* Order & Cover Badge */}
                   <span
                     className={`absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-extrabold text-white shadow-xs ${
-                      isCoverSlot ? "bg-emerald-700" : "bg-slate-900/85"
+                      isCoverSlot
+                        ? "bg-emerald-700"
+                        : isTikTokCoverSlot
+                        ? "bg-gradient-to-r from-[#FE2C55] to-rose-600"
+                        : "bg-slate-900/85"
                     }`}
                   >
                     <GripVertical className="w-3 h-3 opacity-80" />
                     {isCoverSlot
                       ? "#1 · Ảnh bìa OA"
+                      : isTikTokCoverSlot
+                      ? `#${idx + 1} · Ảnh bìa TikTok`
                       : isZaloOa
                       ? `#${idx + 1} · Ảnh thân bài`
                       : `#${idx + 1}`}
@@ -925,8 +1005,25 @@ export function SocialMediaEditor({
                   </p>
                 )}
 
+                {/* TikTok Cover Selection Pill */}
+                {isTikTok && slot.item?.media_kind !== "video" && onPhotoCoverIndexChange && (
+                  <button
+                    type="button"
+                    disabled={isLocked}
+                    onClick={() => onPhotoCoverIndexChange(idx)}
+                    className={`w-full inline-flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-bold transition ${
+                      isTikTokCoverSlot
+                        ? "border-rose-500 bg-rose-50 text-rose-700"
+                        : "border-slate-200 bg-slate-50 text-slate-600 hover:border-rose-300 hover:text-rose-700"
+                    }`}
+                  >
+                    <Star className={`w-3 h-3 ${isTikTokCoverSlot ? "fill-rose-600 text-rose-600" : ""}`} />
+                    {isTikTokCoverSlot ? "Đang chọn làm Ảnh bìa TikTok" : `Chọn Ảnh #${idx + 1} làm Ảnh bìa`}
+                  </button>
+                )}
+
                 {/* Per-image Caption Input (stays bound 1:1 to this slot across move/delete/replace) */}
-                {slot.item?.media_kind !== "video" && (
+                {!hidePerSlotCaption && slot.item?.media_kind !== "video" && (
                   <div>
                     <input
                       type="text"

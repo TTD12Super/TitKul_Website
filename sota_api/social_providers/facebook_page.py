@@ -23,6 +23,7 @@ from social_providers.base import (
     safe_provider_json_request,
     safe_provider_multipart_request,
     validate_public_https_url,
+    validate_public_web_url,
 )
 from social_config_store import social_cfg, social_cfg_bool
 from social_security import SocialAPIError, redact_sensitive_text, utc_now
@@ -646,7 +647,7 @@ class FacebookPageProvider:
             cleaned["message"] = payload["message"].strip()
 
         if "link" in payload and payload["link"] is not None and str(payload["link"]).strip():
-            cleaned["link"] = validate_public_https_url(str(payload["link"]), field_name="link", platform=self.platform)
+            cleaned["link"] = validate_public_web_url(str(payload["link"]), field_name="link", platform=self.platform)
 
         if "hashtags" in payload and payload["hashtags"] is not None:
             raw_tags = payload["hashtags"]
@@ -682,6 +683,13 @@ class FacebookPageProvider:
                     norm_item["alt_text"] = entry["alt_text"].strip()[:300]
                 norm_fb_media.append(norm_item)
             cleaned["media"] = norm_fb_media
+        elif len(media) > 10:
+            raise SocialAPIError(
+                status_code=422,
+                code="invalid_media",
+                message="Kênh Facebook Fanpage chỉ hỗ trợ tối đa 10 tệp đính kèm mỗi bài.",
+                platform=self.platform,
+            )
 
         return cleaned
 
@@ -716,6 +724,36 @@ class FacebookPageProvider:
         if p_resp.status_code >= 400 or isinstance(p_resp.data.get("error"), dict):
             return False
         return str(p_resp.data.get("id") or "").strip() == page_id
+
+    def _confirm_page_read_engagement_alive(self, account: SocialAccount, token_val: str) -> bool:
+        """
+        Verify that the Page Access Token actively has `pages_read_engagement` on this Page.
+        Meta Graph API v19+/v21+ returns `(#10) Object does not exist, cannot be loaded due to missing permission...`
+        when a Page post has been deleted directly on Facebook (because the deleted ID is no longer associated with
+        the Page, causing Graph API to fall back to public-content permission error #10).
+        Probing `/{page_id}/published_posts?fields=id&limit=1` proves `pages_read_engagement` works on this Page,
+        confirming 100% that the target post ID itself was deleted rather than a permission revocation.
+        """
+        if not self._confirm_page_token_alive_for_not_found(account, token_val):
+            return False
+        page_id = str(account.external_account_id or "").strip()
+        try:
+            feed_resp = safe_provider_json_request(
+                self._graph_url(
+                    f"/{page_id}/published_posts",
+                    query={"fields": "id", "limit": 1},
+                    token_value=token_val,
+                ),
+                method="GET",
+                headers={"Authorization": f"Bearer {token_val}"},
+                allowed_hosts=META_ALLOWED_HOSTS,
+                platform=self.platform,
+            )
+        except SocialAPIError:
+            return False
+        if feed_resp.status_code >= 400 or isinstance(feed_resp.data.get("error"), dict):
+            return False
+        return isinstance(feed_resp.data.get("data"), list)
 
     def get_post_detail(
         self,
@@ -785,6 +823,21 @@ class FacebookPageProvider:
             err_obj = resp.data.get("error") if isinstance(resp.data.get("error"), dict) else {}
             err_code = err_obj.get("code")
             err_subcode = err_obj.get("error_subcode")
+            err_msg_low = str(err_obj.get("message") or "").lower()
+            # Meta Graph API v19+/v21+ returns (#10) "Object does not exist..." for deleted Page posts.
+            # Check confirmed deletion BEFORE _check_graph_auth_or_transient_error maps code 10 -> permission_missing,
+            # while verifying live `pages_read_engagement` on the Page so real permission loss is never misclassified!
+            if (
+                err_code == 10
+                and resp.status_code not in {401, 429, 500, 502, 503, 504}
+                and "does not exist" in err_msg_low
+                and self._confirm_page_read_engagement_alive(account, token_val)
+            ):
+                return {
+                    "id": clean_id,
+                    "remote_deleted": True,
+                    "present_fields": [],
+                }
             # Non-destructive check for 401, 403, 429, 5xx first!
             self._check_graph_auth_or_transient_error(
                 resp,
@@ -1319,11 +1372,17 @@ class FacebookPageProvider:
                     platform=self.platform,
                 )
         else:
+            from social_link_preview import extract_first_public_web_url
+
             form_payload: dict[str, Any] = {"published": "true" if is_published else "false"}
             if message:
                 form_payload["message"] = message
             if opts.get("link"):
-                form_payload["link"] = validate_public_https_url(str(opts["link"]), field_name="link", platform=self.platform)
+                form_payload["link"] = validate_public_web_url(str(opts["link"]), field_name="link", platform=self.platform)
+            elif message:
+                inferred_link = extract_first_public_web_url(message)
+                if inferred_link:
+                    form_payload["link"] = inferred_link
             if not message and not form_payload.get("link"):
                 raise SocialAPIError(
                     status_code=422,
@@ -1796,6 +1855,8 @@ class FacebookPageProvider:
 
         err_obj = resp.data.get("error") if isinstance(resp.data.get("error"), dict) else {}
         err_code = err_obj.get("code")
+        err_subcode = err_obj.get("error_subcode")
+        err_msg_low = str(err_obj.get("message") or "").lower()
         if err_code in META_AUTH_ERROR_CODES or resp.status_code == 401:
             return ActionResult(
                 status="failed",
@@ -1809,6 +1870,26 @@ class FacebookPageProvider:
                 code=f"meta_err_{err_code or resp.status_code}",
                 message="Meta Graph API tạm thời quá tải khi xóa bài đăng.",
                 retryable=True,
+            )
+        # If the post was already deleted directly on Facebook before Sota sent DELETE, treat as idempotent success!
+        if (
+            (err_code == 100 and (err_subcode == 33 or "does not exist" in err_msg_low))
+            or err_code == 803
+        ) and self._confirm_page_token_alive_for_not_found(account, token_val):
+            return ActionResult(
+                status="succeeded",
+                code="already_deleted_remotely",
+                message="Bài đăng đã được xóa trên Facebook Page từ trước; đã gỡ khỏi hệ thống.",
+            )
+        if (
+            err_code == 10
+            and "does not exist" in err_msg_low
+            and self._confirm_page_read_engagement_alive(account, token_val)
+        ):
+            return ActionResult(
+                status="succeeded",
+                code="already_deleted_remotely",
+                message="Bài đăng đã được xóa trên Facebook Page từ trước; đã gỡ khỏi hệ thống.",
             )
         if resp.status_code in {400, 403} or err_code in {3, 10, 100, 200}:
             return ActionResult(

@@ -26,6 +26,7 @@ from social_providers.base import (
     get_verified_tiktok_prefixes,
     is_public_https_url,
     safe_download_public_image_bytes,
+    safe_provider_chunk_put_request,
     safe_provider_json_request,
     validate_public_https_url,
 )
@@ -113,6 +114,7 @@ __all__ = [
     "get_social_provider",
     "get_verified_tiktok_prefixes",
     "is_public_https_url",
+    "safe_provider_chunk_put_request",
     "safe_provider_json_request",
     "validate_public_https_url",
     "verify_tiktok_webhook_signature",

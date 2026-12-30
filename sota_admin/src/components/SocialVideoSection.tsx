@@ -277,11 +277,35 @@ export function evaluateVideoChannelsPreflight(
       };
     }
 
+    if (ext && !["mp4", "mov", "webm"].includes(ext)) {
+      return {
+        platform: plat,
+        label,
+        supported: false,
+        reason: "TikTok chỉ hỗ trợ định dạng video MP4, MOV hoặc WebM.",
+      };
+    }
+    if (size > MAX_LOCAL_VIDEO_BYTES) {
+      return {
+        platform: plat,
+        label,
+        supported: false,
+        reason: `Dung lượng vượt giới hạn ${Math.round(MAX_LOCAL_VIDEO_BYTES / (1024 * 1024))} MB của TikTok FILE_UPLOAD.`,
+      };
+    }
+    if (video.duration_sec && video.duration_sec > 600) {
+      return {
+        platform: plat,
+        label,
+        supported: false,
+        reason: `Thời lượng ${formatDurationMmSs(video.duration_sec)} vượt giới hạn 10 phút (600 giây) của TikTok API.`,
+      };
+    }
     return {
       platform: plat,
       label,
       supported: true,
-      reason: "Theo cấu hình tài khoản TikTok đã kết nối.",
+      reason: "Hợp lệ — gửi thẳng FILE_UPLOAD từ máy chủ Sota lên TikTok (không cần R2, không cần verified domain).",
     };
   });
 }
@@ -415,6 +439,8 @@ export interface SocialVideoSectionProps {
   onModeChange: (mode: SocialAttachmentMode) => void;
   hasGalleryImages?: boolean;
   activeChannels: VideoChannelKey[];
+  hideImageCoverPicker?: boolean;
+  onPreviewSrcChange?: (src: string | null) => void;
   disabled?: boolean;
   lockReason?: string;
 }
@@ -425,6 +451,8 @@ export function SocialVideoSection({
   onModeChange,
   hasGalleryImages = false,
   activeChannels,
+  hideImageCoverPicker = false,
+  onPreviewSrcChange,
   disabled = false,
   lockReason,
 }: SocialVideoSectionProps) {
@@ -590,6 +618,13 @@ export function SocialVideoSection({
   );
 
   const previewSrc = localBlobUrl || serverPreviewUrl;
+  const shouldHideCoverPicker =
+    hideImageCoverPicker ||
+    (activeChannels.length === 1 && activeChannels[0] === "tiktok");
+
+  useEffect(() => {
+    onPreviewSrcChange?.(previewSrc);
+  }, [previewSrc, onPreviewSrcChange]);
 
   return (
     <section
@@ -837,7 +872,8 @@ export function SocialVideoSection({
                 </div>
               </div>
 
-              {/* Cover / Thumbnail Picker for Video */}
+              {/* Cover / Thumbnail Picker for Video (hidden on TikTok which uses video_cover_timestamp_ms) */}
+              {!shouldHideCoverPicker && (
               <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex items-center gap-2.5 min-w-0">
                   {video.cover ? (
@@ -910,6 +946,7 @@ export function SocialVideoSection({
                   )}
                 </div>
               </div>
+              )}
             </div>
           </div>
 

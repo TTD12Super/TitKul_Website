@@ -490,3 +490,25 @@ def validate_video_for_platform(meta: VideoMetadata, platform: str) -> None:
                 f"Video chia sẻ qua QR Zalo cá nhân tối đa {ZALO_PERSONAL_MAX_VIDEO_BYTES // (1024 * 1024)} MB để điện thoại tải mượt.",
                 platform="zalo_personal",
             )
+    elif platform == "tiktok":
+        if meta.container not in {"mp4", "mov", "webm"}:
+            raise SocialAPIError(
+                422,
+                "tiktok_video_format_invalid",
+                "TikTok chỉ hỗ trợ định dạng video MP4, MOV hoặc WebM.",
+                platform="tiktok",
+            )
+        if meta.size_bytes > ABSOLUTE_MAX_SOCIAL_VIDEO_BYTES:
+            raise SocialAPIError(
+                422,
+                "tiktok_video_too_large",
+                f"Video TikTok vượt giới hạn tối đa ({ABSOLUTE_MAX_SOCIAL_VIDEO_BYTES // (1024 * 1024)} MB).",
+                platform="tiktok",
+            )
+        if meta.duration_sec > 600:
+            raise SocialAPIError(
+                422,
+                "tiktok_video_too_long",
+                "Thời lượng video TikTok vượt giới hạn cho phép (tối đa 10 phút / 600 giây).",
+                platform="tiktok",
+            )

@@ -39,6 +39,11 @@ _ALLOWED_CONFIG_KEYS = frozenset({
     "META_APP_DELETE_API_APPROVED",
     "TIKTOK_CLIENT_KEY",
     "TIKTOK_CLIENT_SECRET",
+    "TIKTOK_ENV_MODE",
+    "TIKTOK_PROD_CLIENT_KEY",
+    "TIKTOK_PROD_CLIENT_SECRET",
+    "TIKTOK_SANDBOX_CLIENT_KEY",
+    "TIKTOK_SANDBOX_CLIENT_SECRET",
     "TIKTOK_WEBHOOK_SECRET",
     "TIKTOK_OAUTH_SCOPES",
     "TIKTOK_APP_AUDIT_APPROVED",
@@ -241,9 +246,16 @@ def get_public_social_provider_config(*, request_base_url: str = "") -> dict[str
             "configured": bool(meta_id and meta_sec),
         },
         "tiktok": {
+            "env_mode": social_cfg("TIKTOK_ENV_MODE", "production") if social_cfg("TIKTOK_ENV_MODE") in {"sandbox", "production"} else "production",
             "client_key": tt_key,
             "has_client_secret": bool(tt_sec),
             "client_secret_hint": _secret_hint(tt_sec),
+            "prod_client_key": social_cfg("TIKTOK_PROD_CLIENT_KEY"),
+            "has_prod_client_secret": bool(social_cfg("TIKTOK_PROD_CLIENT_SECRET")),
+            "prod_client_secret_hint": _secret_hint(social_cfg("TIKTOK_PROD_CLIENT_SECRET")),
+            "sandbox_client_key": social_cfg("TIKTOK_SANDBOX_CLIENT_KEY"),
+            "has_sandbox_client_secret": bool(social_cfg("TIKTOK_SANDBOX_CLIENT_SECRET")),
+            "sandbox_client_secret_hint": _secret_hint(social_cfg("TIKTOK_SANDBOX_CLIENT_SECRET")),
             "has_webhook_secret": bool(tt_wh),
             "webhook_secret_hint": _secret_hint(tt_wh),
             "oauth_scopes": tt_scopes,
@@ -374,9 +386,50 @@ def save_social_provider_config(
     if "meta_delete_api_approved" in payload and payload["meta_delete_api_approved"] is not None:
         stored["META_APP_DELETE_API_APPROVED"] = "true" if bool(payload["meta_delete_api_approved"]) else "false"
 
+    if "tiktok_prod_client_key" in payload:
+        _set_text("TIKTOK_PROD_CLIENT_KEY", payload.get("tiktok_prod_client_key"), max_len=128)
+    _set_secret(
+        "TIKTOK_PROD_CLIENT_SECRET",
+        payload.get("tiktok_prod_client_secret"),
+        bool(payload.get("clear_tiktok_prod_client_secret")),
+    )
+    if "tiktok_sandbox_client_key" in payload:
+        _set_text("TIKTOK_SANDBOX_CLIENT_KEY", payload.get("tiktok_sandbox_client_key"), max_len=128)
+    _set_secret(
+        "TIKTOK_SANDBOX_CLIENT_SECRET",
+        payload.get("tiktok_sandbox_client_secret"),
+        bool(payload.get("clear_tiktok_sandbox_client_secret")),
+    )
+
+    if "tiktok_env_mode" in payload and payload["tiktok_env_mode"] is not None:
+        mode_raw = _clean_single_line(payload["tiktok_env_mode"], field_name="tiktok_env_mode", max_len=32).lower()
+        if mode_raw not in {"sandbox", "production"}:
+            raise SocialAPIError(
+                status_code=422,
+                code="invalid_tiktok_env_mode",
+                message="Chế độ môi trường TikTok chỉ nhận 'sandbox' hoặc 'production'.",
+                retryable=False,
+            )
+        stored["TIKTOK_ENV_MODE"] = mode_raw
+
     if "tiktok_client_key" in payload:
         _set_text("TIKTOK_CLIENT_KEY", payload.get("tiktok_client_key"), max_len=128)
     _set_secret("TIKTOK_CLIENT_SECRET", payload.get("tiktok_client_secret"), bool(payload.get("clear_tiktok_client_secret")))
+
+    # Synchronize active TIKTOK_CLIENT_KEY / TIKTOK_CLIENT_SECRET with selected env_mode when dual slots are stored
+    eff_tt_mode = stored.get("TIKTOK_ENV_MODE", "").strip().lower()
+    if eff_tt_mode in {"sandbox", "production"}:
+        slot_prefix = "TIKTOK_SANDBOX" if eff_tt_mode == "sandbox" else "TIKTOK_PROD"
+        if "tiktok_client_key" in payload and payload.get("tiktok_client_key") is not None and f"tiktok_{eff_tt_mode}_client_key" not in payload:
+            stored[f"{slot_prefix}_CLIENT_KEY"] = stored.get("TIKTOK_CLIENT_KEY", "")
+        if payload.get("tiktok_client_secret") and not payload.get(f"tiktok_{eff_tt_mode}_client_secret"):
+            stored[f"{slot_prefix}_CLIENT_SECRET"] = stored.get("TIKTOK_CLIENT_SECRET", "")
+        slot_key = stored.get(f"{slot_prefix}_CLIENT_KEY", "").strip()
+        slot_sec = stored.get(f"{slot_prefix}_CLIENT_SECRET", "").strip()
+        if slot_key:
+            stored["TIKTOK_CLIENT_KEY"] = slot_key
+        if slot_sec:
+            stored["TIKTOK_CLIENT_SECRET"] = slot_sec
     _set_secret("TIKTOK_WEBHOOK_SECRET", payload.get("tiktok_webhook_secret"), bool(payload.get("clear_tiktok_webhook_secret")))
     if "tiktok_oauth_scopes" in payload:
         _set_text("TIKTOK_OAUTH_SCOPES", payload.get("tiktok_oauth_scopes"), max_len=300)

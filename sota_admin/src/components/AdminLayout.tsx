@@ -679,7 +679,7 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
 
         <main
           className={`flex-1 p-4 sm:p-6 lg:p-8 w-full mx-auto ${
-            sidebarCollapsed ? "max-w-[1840px]" : "max-w-[1440px]"
+            sidebarCollapsed ? "max-w-[1920px]" : "max-w-[1640px]"
           }`}
         >
           {children}

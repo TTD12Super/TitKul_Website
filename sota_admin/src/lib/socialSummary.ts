@@ -2,6 +2,44 @@ import { ApiError, apiFetch } from "./api";
 import type { SocialPost } from "./types";
 
 const PURE_HASHTAG_LINE_RE = /^(?:#[^\s#]+\s*)+$/;
+const ZALO_OA_HTML_TAG_RE =
+  /<\/?(?:p|div|br|span|strong|b|em|i|u|s|a|ul|ol|li|h[1-6]|blockquote|article|section|hr)\b[^>]*>/i;
+
+/**
+ * Convert HTML-wrapped text blocks returned by Zalo OA `/v2.0/article/getdetail`
+ * (e.g. `<p>Đoạn 1</p>`) back into clean plain text for the Zalo OA textarea/preview.
+ */
+export function zaloOaHtmlToPlainText(raw?: string | null): string {
+  const val = String(raw || "");
+  if (!val || !ZALO_OA_HTML_TAG_RE.test(val)) {
+    return val.trim();
+  }
+  const normalized = val
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(?:p|div|li|h[1-6]|blockquote|article|section)>/gi, "\n\n")
+    .replace(/<[^>]+>/g, "");
+  let decoded = normalized;
+  if (typeof DOMParser !== "undefined") {
+    const doc = new DOMParser().parseFromString(`<body>${normalized}</body>`, "text/html");
+    decoded = doc.body.textContent || normalized;
+  } else {
+    decoded = normalized
+      .replace(/&nbsp;|&#160;/gi, " ")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&quot;/gi, '"')
+      .replace(/&#0*39;|&apos;/gi, "'")
+      .replace(/&amp;/gi, "&");
+  }
+  return decoded
+    .replace(/\u00a0/g, " ")
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((ln) => ln.trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
 
 function collapseInlineWhitespace(value: string): string {
   return value.replace(/[\u0000-\u001F\u007F]+/g, " ").replace(/\s+/g, " ").trim();

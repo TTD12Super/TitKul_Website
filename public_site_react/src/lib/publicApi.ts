@@ -265,3 +265,24 @@ export function mediaUrl(path?: string): string {
   if (/^(https?:)?\/\//i.test(path) || path.startsWith("data:")) return path;
   return path.startsWith("/") ? path : `/${path}`;
 }
+
+export type SiteGuide = {
+  id: number;
+  title: string;
+  summary?: string;
+  photo?: string;
+  product: "website" | "miniapp" | "h2school" | "hdschool";
+  audience: string;
+  href: string;
+  format: string;
+};
+
+/** HDSD managed in Sota for this website only (`guide-main` / `guide-mamnon` / `guide-phothong`). */
+export async function getSiteGuides(lang: PublicLanguage = "vi"): Promise<SiteGuide[]> {
+  const apiBase = process.env.PUBLIC_SITE_API_URL ?? "http://127.0.0.1:8102";
+  const query = new URLSearchParams({ site: "main", lang });
+  const response = await fetch(`${apiBase}/api/public/site-guides?${query}`, { cache: "no-store" });
+  if (!response.ok) throw new Error(`Public website API returned ${response.status}`);
+  const data = (await response.json()) as { items?: SiteGuide[] };
+  return data.items ?? [];
+}

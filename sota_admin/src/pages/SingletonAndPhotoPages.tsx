@@ -310,7 +310,8 @@ export function SingletonPage() {
               onChange={(html) => setForm((p) => ({ ...p, noidungvi: html }))}
               defaultKeyword={String(form.tenvi || pageTitle)}
               aiSection="noidung"
-              minHeight="280px"
+              minHeight="520px"
+              bucket="news"
             />
           )}
         </div>

@@ -453,6 +453,45 @@ def _load_fallback_snapshot_for_account(
     }
 
 
+def _parse_granted_scopes(raw_scopes: Any) -> list[str]:
+    if isinstance(raw_scopes, list):
+        return [str(s).strip() for s in raw_scopes if str(s).strip()]
+    if isinstance(raw_scopes, str):
+        txt = raw_scopes.strip()
+        if not txt:
+            return []
+        if txt.startswith("["):
+            try:
+                parsed = json.loads(txt)
+                if isinstance(parsed, list):
+                    return [str(s).strip() for s in parsed if str(s).strip()]
+            except Exception:
+                pass
+        return [part.strip() for part in txt.replace(",", " ").split() if part.strip()]
+    return []
+
+
+def _compute_missing_monitor_scopes(platform: str, granted_scopes: list[str]) -> list[str]:
+    if platform != "tiktok":
+        return []
+    scope_set = set(granted_scopes)
+    return [sc for sc in ("user.info.stats", "video.list") if sc not in scope_set]
+
+
+def _ensure_tiktok_scope_notes(missing_scopes: list[str], notes: list[str]) -> list[str]:
+    if not missing_scopes:
+        return notes
+    merged: list[str] = []
+    if "user.info.stats" in missing_scopes:
+        merged.append("Cấp thêm quyền user.info.stats trên TikTok Developer Portal để đọc số Follower và tổng Tim kênh.")
+    if "video.list" in missing_scopes:
+        merged.append("Cấp thêm quyền video.list trên TikTok Developer Portal để đọc Lượt xem, Tim, Bình luận và Chia sẻ từng video.")
+    for item in notes:
+        if item and item not in merged and item not in _DEFAULT_PLATFORM_NOTES.get("tiktok", ()):
+            merged.append(item)
+    return merged
+
+
 def collect_raw_activity_snapshot(
     *,
     connection_factory: Callable[[], Any],
@@ -485,7 +524,7 @@ def collect_raw_activity_snapshot(
             t_acc_daily, t_post_daily = ensure_activity_monitor_tables(conn, table_name_fn=table_name_fn)
             with conn.cursor() as cur:
                 cur.execute(
-                    f"SELECT id, platform, external_account_id, display_name, status, is_active "
+                    f"SELECT id, platform, external_account_id, display_name, status, granted_scopes, is_active "
                     f"FROM `{t_accounts}` WHERE is_active=1 AND platform IN ('zalo_oa', 'facebook_page', 'tiktok') "
                     f"ORDER BY id ASC"
                 )
@@ -509,6 +548,8 @@ def collect_raw_activity_snapshot(
                 plat = str(acc_row["platform"])
                 disp_name = str(acc_row.get("display_name") or f"{plat} #{acc_id}")
                 acc_status = str(acc_row.get("status") or "connected")
+                granted_scopes = _parse_granted_scopes(acc_row.get("granted_scopes"))
+                missing_scopes = _compute_missing_monitor_scopes(plat, granted_scopes)
 
                 if acc_status != "connected":
                     fb_snap = _load_fallback_snapshot_for_account(
@@ -524,9 +565,12 @@ def collect_raw_activity_snapshot(
                             "status": acc_status,
                             "followers": (fb_snap or {}).get("followers_count", 0),
                             "fans_or_likes": (fb_snap or {}).get("likes_or_fans_count", 0),
+                            "channel_video_count": 0,
                             "talking_about": (fb_snap or {}).get("talking_about_count", 0),
+                            "granted_scopes": granted_scopes,
+                            "missing_scopes": missing_scopes,
                             "posts": [],
-                            "notes": [],
+                            "notes": _ensure_tiktok_scope_notes(missing_scopes, []) if plat == "tiktok" else [],
                             "error": "Tài khoản cần ủy quyền lại token OAuth để cập nhật số liệu mới nhất.",
                         }
                     )
@@ -597,6 +641,7 @@ def collect_raw_activity_snapshot(
 
                     followers_val = max(0, int(raw_metrics.get("followers_count") or 0))
                     fans_val = max(0, int(raw_metrics.get("likes_or_fans_count") or 0))
+                    channel_video_cnt = max(0, int(raw_metrics.get("channel_video_count") or 0))
                     talking_val = max(0, int(raw_metrics.get("talking_about_count") or 0))
 
                     if not raw_metrics.get("_from_fresh_db_snapshot"):
@@ -613,6 +658,9 @@ def collect_raw_activity_snapshot(
                             posts=norm_posts,
                             now_utc=ts_now,
                         )
+                    acc_notes = list(raw_metrics.get("notes") or [])
+                    if plat == "tiktok":
+                        acc_notes = _ensure_tiktok_scope_notes(missing_scopes, acc_notes)
                     platform_accounts_data[plat].append(
                         {
                             "account_id": acc_id,
@@ -620,9 +668,12 @@ def collect_raw_activity_snapshot(
                             "status": "connected",
                             "followers": followers_val,
                             "fans_or_likes": fans_val,
+                            "channel_video_count": channel_video_cnt,
                             "talking_about": talking_val,
+                            "granted_scopes": granted_scopes,
+                            "missing_scopes": missing_scopes,
                             "posts": norm_posts,
-                            "notes": list(raw_metrics.get("notes") or []),
+                            "notes": acc_notes,
                             "error": None,
                         }
                     )
@@ -669,7 +720,10 @@ def collect_raw_activity_snapshot(
                             "status": "degraded" if fb_snap else "error",
                             "followers": (fb_snap or {}).get("followers_count", 0),
                             "fans_or_likes": (fb_snap or {}).get("likes_or_fans_count", 0),
+                            "channel_video_count": 0,
                             "talking_about": (fb_snap or {}).get("talking_about_count", 0),
+                            "granted_scopes": granted_scopes,
+                            "missing_scopes": missing_scopes,
                             "posts": fallback_posts,
                             "notes": (
                                 [f"Đang hiển thị bản chụp gần nhất ngày {fb_snap['snapshot_fallback_date']} do API tạm gián đoạn."]
@@ -872,6 +926,7 @@ def build_activity_monitor_response(
     latest_post_date = dated_values[-1] if dated_values else None
 
     platform_summaries: list[dict[str, Any]] = []
+    all_account_summaries: list[dict[str, Any]] = []
     for plat in MONITORED_PLATFORMS:
         accs = bundle["platform_accounts_data"].get(plat) or []
         if not accs:
@@ -893,6 +948,8 @@ def build_activity_monitor_response(
                     "comments": 0,
                     "shares": 0,
                     "reactions_breakdown": _empty_reactions(),
+                    "missing_scopes": [],
+                    "accounts": [],
                     "notes": ["Chưa kết nối tài khoản trên nền tảng này."],
                     "error": None,
                 }
@@ -903,13 +960,35 @@ def build_activity_monitor_response(
         p_all_posts: list[dict[str, Any]] = []
         p_notes: list[str] = []
         p_errors: list[str] = []
+        p_missing_scopes: list[str] = []
+        plat_acc_items: list[dict[str, Any]] = []
         for a in accs:
-            p_all_posts.extend(a["posts"])
+            a_posts = a["posts"]
+            a_range_posts = [pp for pp in a_posts if _is_post_in_range(pp)]
+            p_all_posts.extend(a_posts)
             for n in a.get("notes") or []:
                 if n not in p_notes:
                     p_notes.append(n)
+            for ms in a.get("missing_scopes") or []:
+                if ms not in p_missing_scopes:
+                    p_missing_scopes.append(ms)
             if a.get("error"):
                 p_errors.append(a["error"])
+            acc_summary_item = {
+                "account_id": a["account_id"],
+                "platform": plat,
+                "display_name": a["display_name"],
+                "status": a["status"],
+                "followers": a["followers"],
+                "fans_or_likes": a["fans_or_likes"],
+                "talking_about": a["talking_about"],
+                "posts_count": len(a_range_posts),
+                "all_posts_count": max(len(a_posts), int(a.get("channel_video_count") or 0)),
+                "granted_scopes": list(a.get("granted_scopes") or []),
+                "missing_scopes": list(a.get("missing_scopes") or []),
+            }
+            plat_acc_items.append(acc_summary_item)
+            all_account_summaries.append(acc_summary_item)
 
         p_range_posts = [pp for pp in p_all_posts if _is_post_in_range(pp)]
         for pp in p_range_posts:
@@ -919,6 +998,10 @@ def build_activity_monitor_response(
         p_rx = sum(pp["reactions"] for pp in p_range_posts)
         p_cm = sum(pp["comments"] for pp in p_range_posts)
         p_sh = sum(pp["shares"] for pp in p_range_posts)
+        p_total_public_posts = max(
+            len(p_all_posts),
+            sum(int(a.get("channel_video_count") or 0) for a in accs),
+        )
         platform_summaries.append(
             {
                 "platform": plat,
@@ -930,13 +1013,15 @@ def build_activity_monitor_response(
                 "fans_or_likes": sum(a["fans_or_likes"] for a in accs),
                 "talking_about": sum(a["talking_about"] for a in accs),
                 "posts_count": len(p_range_posts),
-                "all_posts_count": len(p_all_posts),
+                "all_posts_count": p_total_public_posts,
                 "views": p_views,
                 "engagements": p_rx + p_cm + p_sh,
                 "reactions": p_rx,
                 "comments": p_cm,
                 "shares": p_sh,
                 "reactions_breakdown": p_rx_bd,
+                "missing_scopes": p_missing_scopes,
+                "accounts": plat_acc_items,
                 "notes": p_notes,
                 "error": " • ".join(p_errors) if p_errors else None,
             }
@@ -1150,6 +1235,7 @@ def build_activity_monitor_response(
         "snapshot_days_recorded": len(recorded_dates_set),
         "totals": totals,
         "platforms": platform_summaries,
+        "accounts": all_account_summaries,
         "daily_by_publish_date": daily_by_publish_date,
         "daily_by_snapshot": daily_by_snapshot,
         "posts": serializable_posts,

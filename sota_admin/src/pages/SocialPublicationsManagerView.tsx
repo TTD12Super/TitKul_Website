@@ -19,6 +19,7 @@ import {
   extractSummaryFromBody,
   invalidateSocialDraftCachesForPost,
   ZALO_OA_SUMMARY_REQUIRED_MSG,
+  zaloOaHtmlToPlainText,
 } from "../lib/socialSummary";
 import type {
   SocialAccount,
@@ -56,7 +57,14 @@ import {
 } from "lucide-react";
 
 type ChannelKey = "zalo_oa" | "zalo_personal" | "facebook_page" | "tiktok";
-type StateGroupFilter = "all" | "published" | "pending" | "draft" | "failed" | "deleted";
+type StateGroupFilter =
+  | "all"
+  | "published"
+  | "pending"
+  | "draft"
+  | "failed"
+  | "remote_deleted"
+  | "deleted";
 type LayoutTab = "by_target" | "by_post" | "remote_live";
 
 interface PublicationsSummary {
@@ -66,7 +74,16 @@ interface PublicationsSummary {
   draft: number;
   failed: number;
   deleted: number;
+  remote_deleted?: number;
   by_platform: Record<string, number>;
+}
+
+function isTargetRemoteDeleted(t: SocialTarget): boolean {
+  return (
+    t.last_error_code === "remote_post_deleted" ||
+    Boolean(t.remote_deleted_at) ||
+    t.last_sync_summary?.outcome === "remote_deleted"
+  );
 }
 
 interface PublicationsResponse {
@@ -200,7 +217,7 @@ function extractEffectiveText(target: SocialTarget): {
   ) {
     body = opts.caption.trim();
   } else if (target.platform === "zalo_oa" && "body_text" in opts && typeof opts.body_text === "string") {
-    body = opts.body_text.trim();
+    body = zaloOaHtmlToPlainText(opts.body_text);
   } else {
     body = (target.post_body_text || target.post_body_preview || "").trim();
   }
@@ -241,6 +258,7 @@ export function SocialPublicationsManagerView({
     draft: 0,
     failed: 0,
     deleted: 0,
+    remote_deleted: 0,
     by_platform: { zalo_oa: 0, zalo_personal: 0, facebook_page: 0, tiktok: 0 },
   });
   const [hasMore, setHasMore] = useState(false);
@@ -1160,9 +1178,34 @@ export function SocialPublicationsManagerView({
       const summary = res.sync_summary;
       const platName = PLATFORM_LABELS[target.platform];
       if (summary?.outcome === "remote_deleted") {
-        toast.info(
-          `${platName}: Xác nhận bài đăng đã bị xóa trên nền tảng từ xa — đã xóa mềm bản ghi kênh khỏi danh sách hoạt động (vẫn giữ lịch sử ở mục Đã xóa).`
-        );
+        await fetchPublications(null);
+        const wantPurge = await confirmAction({
+          title: `Bài đăng #${target.post_id} không còn trên ${platName}`,
+          description: `Đồng bộ xác nhận bài đăng trên "${
+            target.account_display_name || platName
+          }" đã bị xóa trực tiếp trên mạng xã hội.\n\nBạn có muốn xóa hẳn bản ghi bài viết này khỏi Sota ngay bây giờ không?\n(Nếu bấm Hủy, bài sẽ nằm trong bộ lọc "Không còn trên MXH" để bạn kiểm tra hoặc xóa sau).`,
+          confirmLabel: "Xóa khỏi Sota ngay",
+          danger: true,
+        });
+        if (wantPurge) {
+          try {
+            await apiFetch(`/api/admin/social/targets/${target.id}?force_local=true`, {
+              method: "DELETE",
+            });
+            invalidateSocialDraftCachesForPost(target.post_id, "deleted");
+            toast.success(`Đã xóa bản ghi bài đăng #${target.post_id} (${platName}) khỏi Sota.`);
+            await fetchPublications(null);
+          } catch (delErr) {
+            toast.error(
+              delErr instanceof Error ? delErr.message : "Không thể xóa bản ghi khỏi Sota"
+            );
+          }
+        } else {
+          toast.info(
+            `${platName}: Bài không còn trên trang — đã chuyển vào bộ lọc "Không còn trên MXH".`
+          );
+        }
+        return;
       } else if (summary?.outcome === "updated" && summary.changed_fields.length > 0) {
         const unv =
           summary.unverified_fields?.length > 0
@@ -1277,24 +1320,128 @@ export function SocialPublicationsManagerView({
     }
   };
 
+  const handlePurgeLocalTarget = async (target: SocialTarget) => {
+    const label = PLATFORM_LABELS[target.platform];
+    const ok = await confirmAction({
+      title: `Xóa hẳn bản ghi bài #${target.post_id} (${label}) khỏi Sota`,
+      description: isTargetRemoteDeleted(target)
+        ? `Bài đăng này đã không còn tồn tại trên ${label}. Xác nhận xóa hẳn bản ghi khỏi danh sách Sota?`
+        : `Bản ghi kênh ${label} của bài #${target.post_id} đã ở trạng thái Đã gỡ. Xác nhận xóa hẳn khỏi Sota?`,
+      confirmLabel: "Xóa khỏi Sota",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await apiFetch(`/api/admin/social/targets/${target.id}?force_local=true`, {
+        method: "DELETE",
+      });
+      invalidateSocialDraftCachesForPost(target.post_id, "deleted");
+      toast.success(`Đã xóa bản ghi bài #${target.post_id} (${label}) khỏi Sota`);
+      await fetchPublications(null);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không xóa được bản ghi khỏi Sota");
+    }
+  };
+
+  const handlePurgeAllRemoteDeleted = async () => {
+    const remoteDeletedTargets = items.filter((t) => isTargetRemoteDeleted(t) || t.state === "deleted");
+    if (remoteDeletedTargets.length === 0) return;
+    const ok = await confirmAction({
+      title: `Xóa tất cả ${remoteDeletedTargets.length} bài không còn trên MXH`,
+      description: `Hệ thống sẽ dọn sạch toàn bộ ${remoteDeletedTargets.length} bản ghi bài đăng đã bị xóa trên mạng xã hội khỏi danh sách Sota.`,
+      confirmLabel: `Xóa tất cả (${remoteDeletedTargets.length})`,
+      danger: true,
+    });
+    if (!ok) return;
+    let deletedCount = 0;
+    for (const t of remoteDeletedTargets) {
+      try {
+        await apiFetch(`/api/admin/social/targets/${t.id}?force_local=true`, {
+          method: "DELETE",
+        });
+        invalidateSocialDraftCachesForPost(t.post_id, "deleted");
+        deletedCount += 1;
+      } catch {
+        // continue purging remaining records
+      }
+    }
+    toast.success(`Đã xóa ${deletedCount}/${remoteDeletedTargets.length} bản ghi khỏi Sota`);
+    await fetchPublications(null);
+  };
+
   const handleDeleteOrRemoveTarget = async (target: SocialTarget) => {
+    if (target.state === "deleted") {
+      await handlePurgeLocalTarget(target);
+      return;
+    }
     const label = PLATFORM_LABELS[target.platform];
     if (target.state === "published" && target.platform !== "zalo_personal") {
       const ok = await confirmAction({
         title: `Gỡ bài đã đăng trên ${target.account_display_name || label}`,
         description: target.can_remote_delete
-          ? "Hệ thống sẽ gửi lệnh API chính thức để gỡ bài viết khỏi trang."
+          ? "Hệ thống sẽ gửi lệnh API chính thức để gỡ bài viết khỏi trang (hoặc dọn sạch khỏi Sota nếu bài đã bị xóa trên trang từ trước)."
           : `Nền tảng ${label} yêu cầu gỡ thủ công trên ứng dụng/trang quản trị. Bạn muốn kiểm tra lệnh gỡ hoặc xóa bản ghi cục bộ (nếu đã gỡ ngoài trang)?`,
-        confirmLabel: target.can_remote_delete ? "Gỡ bài qua API" : "Tiếp tục",
+        confirmLabel: target.can_remote_delete ? "Gỡ bài & Xóa" : "Tiếp tục",
         danger: true,
       });
       if (!ok) return;
 
       try {
-        const res = await apiFetch<{ job_id: number }>(
+        const res = await apiFetch<{ job_id: number; already_deleted?: boolean }>(
           `/api/admin/social/targets/${target.id}/delete`,
           { method: "POST", json: { confirmed: true } }
         );
+        let finalJobState = res.already_deleted ? "succeeded" : "queued";
+        let jobErrCode = "";
+        let jobErrMsg = "";
+        if (res.job_id > 0) {
+          for (let i = 0; i < 10; i += 1) {
+            await new Promise((r) => window.setTimeout(r, 650));
+            const jobInfo = await apiFetch<{
+              state: string;
+              last_error_code?: string | null;
+              last_error_message?: string | null;
+            }>(`/api/admin/social/jobs/${res.job_id}`);
+            finalJobState = jobInfo.state;
+            jobErrCode = jobInfo.last_error_code || "";
+            jobErrMsg = jobInfo.last_error_message || "";
+            if (!["queued", "running"].includes(jobInfo.state)) break;
+          }
+        }
+
+        if (finalJobState === "succeeded") {
+          await apiFetch(`/api/admin/social/targets/${target.id}?force_local=true`, {
+            method: "DELETE",
+          }).catch(() => {});
+          invalidateSocialDraftCachesForPost(target.post_id, "deleted");
+          toast.success(`Đã gỡ bài trên ${label} và xóa khỏi danh sách Sota!`);
+          await fetchPublications(null);
+          return;
+        }
+
+        if (finalJobState === "failed") {
+          await fetchPublications(null);
+          const forceOk = await confirmAction({
+            title: `Không gỡ tự động được trên ${label}`,
+            description: `${
+              jobErrMsg || `Lệnh xóa API trả mã ${jobErrCode || "manual_required"}.`
+            }\n\nNếu bạn ĐÃ tự xóa bài này trực tiếp trên ${label} và muốn xóa hẳn bản ghi #${
+              target.post_id
+            } khỏi Sota, hãy nhấn "Đã xóa trên MXH — Xóa khỏi Sota".`,
+            confirmLabel: "Đã xóa trên MXH — Xóa khỏi Sota",
+            danger: true,
+          });
+          if (forceOk) {
+            await apiFetch(`/api/admin/social/targets/${target.id}?force_local=true`, {
+              method: "DELETE",
+            });
+            invalidateSocialDraftCachesForPost(target.post_id, "deleted");
+            toast.success("Đã xóa bản ghi bài viết khỏi Sota");
+            await fetchPublications(null);
+          }
+          return;
+        }
+
         invalidateSocialDraftCachesForPost(target.post_id, "deleted");
         toast.success(`Đã xếp hàng gỡ bài trên ${label} (Job #${res.job_id})`);
         await fetchPublications(null);
@@ -1309,7 +1456,7 @@ export function SocialPublicationsManagerView({
           if (forceOk) {
             try {
               await apiFetch(
-                `/api/admin/social/posts/${target.post_id}?force_local=true`,
+                `/api/admin/social/targets/${target.id}?force_local=true`,
                 { method: "DELETE" }
               );
               invalidateSocialDraftCachesForPost(target.post_id, "deleted");
@@ -1519,6 +1666,37 @@ export function SocialPublicationsManagerView({
                   );
                 }
               )}
+
+              <button
+                type="button"
+                onClick={() =>
+                  setStateGroup((prev) =>
+                    prev === "remote_deleted" ? "all" : "remote_deleted"
+                  )
+                }
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                  stateGroup === "remote_deleted"
+                    ? "border-rose-500 bg-rose-600 text-white shadow-xs"
+                    : (summary.remote_deleted || 0) > 0
+                    ? "border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+                title="Lọc các bài viết khi đồng bộ phát hiện đã không còn tồn tại trên mạng xã hội"
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span>Không còn trên MXH</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold ${
+                    stateGroup === "remote_deleted"
+                      ? "bg-white/20 text-white"
+                      : (summary.remote_deleted || 0) > 0
+                      ? "bg-rose-200 text-rose-900"
+                      : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {summary.remote_deleted || 0}
+                </span>
+              </button>
             </div>
 
             {/* Secondary filters: State group, Connected page/account, Search input */}
@@ -1545,6 +1723,9 @@ export function SocialPublicationsManagerView({
                   <option value="pending">Đang hẹn giờ / Chờ quét QR ({summary.pending})</option>
                   <option value="draft">Bản nháp chưa đăng ({summary.draft})</option>
                   <option value="failed">Đăng lỗi cần sửa ({summary.failed})</option>
+                  <option value="remote_deleted">
+                    Không còn trên MXH ({summary.remote_deleted || 0})
+                  </option>
                   <option value="deleted">Đã gỡ ({summary.deleted})</option>
                 </select>
               </div>
@@ -1573,6 +1754,31 @@ export function SocialPublicationsManagerView({
       {/* 3A. VIEW 1: BY CHANNEL TARGET (Detailed list across all pages) */}
       {layoutTab === "by_target" && (
         <div className="space-y-3">
+          {stateGroup === "remote_deleted" && items.length > 0 && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50/90 px-4 py-3">
+              <div className="flex items-start gap-2.5 text-xs text-rose-900">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-extrabold">
+                    Có {items.length} bài đăng đã không còn tồn tại trên mạng xã hội
+                  </p>
+                  <p className="text-[11px] text-rose-700 mt-0.5">
+                    Các bài này đã bị xóa trực tiếp trên Facebook / Zalo OA / TikTok khi đồng bộ. Bạn
+                    có thể xóa từng bản ghi hoặc dọn sạch toàn bộ khỏi Sota.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handlePurgeAllRemoteDeleted()}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-rose-700 shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Xóa tất cả khỏi Sota ({items.length})
+              </button>
+            </div>
+          )}
+
           {loading ? (
             <div className="rounded-2xl border border-slate-200 bg-white p-12 text-center">
               <Loader2 className="w-7 h-7 animate-spin text-[#1267CC] mx-auto mb-2" />
@@ -1646,6 +1852,9 @@ export function SocialPublicationsManagerView({
                             : t.account_display_name || PLATFORM_LABELS[t.platform]}
                         </span>
                         <Badge tone={stateBadgeTone(t.state)}>{stateLabelVi(t.state)}</Badge>
+                        {isTargetRemoteDeleted(t) && (
+                          <Badge tone="red">Không còn trên MXH</Badge>
+                        )}
                         {t.platform === "zalo_oa" && t.state === "published" && (
                           <Badge
                             tone={
@@ -1848,7 +2057,7 @@ export function SocialPublicationsManagerView({
                           <ArrowUpRight className="w-3.5 h-3.5" />
                         </button>
 
-                        {t.state !== "deleted" && (
+                        {t.state !== "deleted" ? (
                           <button
                             type="button"
                             onClick={() => void handleDeleteOrRemoveTarget(t)}
@@ -1856,6 +2065,16 @@ export function SocialPublicationsManagerView({
                             className="inline-flex items-center justify-center rounded-lg border border-rose-200 bg-rose-50 px-2 py-1.5 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handlePurgeLocalTarget(t)}
+                            title="Xóa hẳn bản ghi này khỏi Sota"
+                            className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-rose-300 bg-rose-600 px-2.5 py-1.5 text-[11px] font-extrabold text-white hover:bg-rose-700"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Xóa khỏi Sota
                           </button>
                         )}
                       </div>
@@ -1958,6 +2177,9 @@ export function SocialPublicationsManagerView({
                             </p>
                             <div className="flex items-center gap-1.5 mt-0.5">
                               <Badge tone={stateBadgeTone(t.state)}>{stateLabelVi(t.state)}</Badge>
+                        {isTargetRemoteDeleted(t) && (
+                          <Badge tone="red">Không còn trên MXH</Badge>
+                        )}
                         {t.platform === "zalo_oa" && t.state === "published" && (
                           <Badge
                             tone={
@@ -2006,7 +2228,7 @@ export function SocialPublicationsManagerView({
                           >
                             Sửa riêng
                           </button>
-                          {t.state !== "deleted" && (
+                          {t.state !== "deleted" ? (
                             <button
                               type="button"
                               onClick={() => void handleDeleteOrRemoveTarget(t)}
@@ -2014,6 +2236,16 @@ export function SocialPublicationsManagerView({
                               title="Gỡ / Xóa"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => void handlePurgeLocalTarget(t)}
+                              className="rounded-lg border border-rose-300 bg-rose-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-rose-700 inline-flex items-center gap-1"
+                              title="Xóa hẳn bản ghi khỏi Sota"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              Xóa khỏi Sota
                             </button>
                           )}
                         </div>

@@ -43,6 +43,20 @@ interface ReactionsBreakdown {
   angry: number;
 }
 
+interface MonitorAccountSummary {
+  account_id: number;
+  platform: MonitoredPlatform;
+  display_name: string;
+  status: string;
+  followers: number;
+  fans_or_likes: number;
+  talking_about: number;
+  posts_count: number;
+  all_posts_count?: number;
+  granted_scopes?: string[];
+  missing_scopes?: string[];
+}
+
 interface PlatformActivitySummary {
   platform: MonitoredPlatform;
   connected: boolean;
@@ -60,6 +74,8 @@ interface PlatformActivitySummary {
   comments: number;
   shares: number;
   reactions_breakdown: ReactionsBreakdown;
+  missing_scopes?: string[];
+  accounts?: MonitorAccountSummary[];
   notes: string[];
   error: string | null;
 }
@@ -149,6 +165,7 @@ interface ActivityMonitorResponse {
     reactions_breakdown: ReactionsBreakdown;
   };
   platforms: PlatformActivitySummary[];
+  accounts?: MonitorAccountSummary[];
   daily_by_publish_date: DailyPublishBucket[];
   daily_by_snapshot: DailySnapshotBucket[];
   posts: ActivityPostItem[];
@@ -417,6 +434,15 @@ function formatCompact(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 10_000) return `${(n / 1_000).toFixed(1)}K`;
   return formatNumber(n);
+}
+
+function formatRatePercent(numerator: number, denominator: number): string {
+  const num = Number(numerator || 0);
+  const den = Number(denominator || 0);
+  if (!Number.isFinite(num) || !Number.isFinite(den) || den <= 0) {
+    return "0.00%";
+  }
+  return `${((Math.max(0, num) / den) * 100).toFixed(2)}%`;
 }
 
 function formatVnDateTime(iso: string | null | undefined): string {
@@ -731,6 +757,119 @@ export function SocialActivityMonitorPage() {
       ),
     [emotionTargetBreakdown]
   );
+
+  const tiktokOverview = useMemo(() => {
+    const summary =
+      data?.platforms.find((p) => p.platform === "tiktok") || null;
+    const rawAccounts = (data?.accounts || summary?.accounts || []).filter(
+      (a) => a.platform === "tiktok"
+    );
+    const connected = Boolean(
+      summary?.connected ||
+        rawAccounts.some(
+          (a) => a.status === "connected" || a.status === "degraded"
+        )
+    );
+    const hasAnyAccountRow =
+      rawAccounts.length > 0 || (summary?.account_count || 0) > 0;
+    const displayName =
+      rawAccounts
+        .map((a) => a.display_name)
+        .filter(Boolean)
+        .join(", ") ||
+      summary?.display_name ||
+      null;
+    const followers =
+      rawAccounts.length > 0
+        ? rawAccounts.reduce((s, a) => s + Math.max(0, a.followers || 0), 0)
+        : Math.max(0, summary?.followers || 0);
+    const channelTotalLikes =
+      rawAccounts.length > 0
+        ? rawAccounts.reduce((s, a) => s + Math.max(0, a.fans_or_likes || 0), 0)
+        : Math.max(0, summary?.fans_or_likes || 0);
+    const publicPostsTotal =
+      rawAccounts.length > 0
+        ? rawAccounts.reduce(
+            (s, a) => s + Math.max(0, a.all_posts_count ?? a.posts_count ?? 0),
+            0
+          )
+        : Math.max(0, summary?.all_posts_count ?? summary?.posts_count ?? 0);
+
+    const missingScopeSet = new Set<string>();
+    for (const acc of rawAccounts) {
+      for (const sc of acc.missing_scopes || []) {
+        if (sc) missingScopeSet.add(sc);
+      }
+      if (acc.granted_scopes && acc.granted_scopes.length > 0) {
+        if (!acc.granted_scopes.includes("user.info.stats")) {
+          missingScopeSet.add("user.info.stats");
+        }
+        if (!acc.granted_scopes.includes("video.list")) {
+          missingScopeSet.add("video.list");
+        }
+      }
+    }
+    for (const sc of summary?.missing_scopes || []) {
+      if (sc) missingScopeSet.add(sc);
+    }
+    for (const note of summary?.notes || []) {
+      if (note.includes("user.info.stats")) {
+        missingScopeSet.add("user.info.stats");
+      }
+      if (note.includes("video.list")) {
+        missingScopeSet.add("video.list");
+      }
+    }
+
+    const focusSource =
+      selectedPost && selectedPost.platform === "tiktok"
+        ? {
+            likes: Math.max(0, selectedPost.reactions || 0),
+            engagements: Math.max(0, selectedPost.engagements || 0),
+            views: Math.max(0, selectedPost.views || 0),
+            comments: Math.max(0, selectedPost.comments || 0),
+            shares: Math.max(0, selectedPost.shares || 0),
+          }
+        : {
+            likes: Math.max(0, data?.totals.reactions || 0),
+            engagements: Math.max(0, data?.totals.engagements || 0),
+            views: Math.max(0, data?.totals.views || 0),
+            comments: Math.max(0, data?.totals.comments || 0),
+            shares: Math.max(0, data?.totals.shares || 0),
+          };
+
+    const heartSharePct =
+      focusSource.engagements > 0
+        ? Math.round((focusSource.likes / focusSource.engagements) * 1000) / 10
+        : focusSource.likes > 0
+          ? 100
+          : 0;
+
+    return {
+      connected,
+      hasAnyAccountRow,
+      displayName,
+      accountCount: rawAccounts.length || summary?.account_count || 0,
+      followers,
+      channelTotalLikes,
+      publicPostsTotal,
+      missingScopes: Array.from(missingScopeSet),
+      accountError: summary?.error || null,
+      periodHeartRateText: formatRatePercent(
+        data?.totals.reactions || 0,
+        data?.totals.views || 0
+      ),
+      focus: {
+        ...focusSource,
+        heartSharePct,
+        engagementRateText: formatRatePercent(
+          focusSource.engagements,
+          focusSource.views
+        ),
+        heartRateText: formatRatePercent(focusSource.likes, focusSource.views),
+      },
+    };
+  }, [data, selectedPost]);
 
   // Dynamic SVG width when viewing > 60 daily bars so every column remains crisp and scrollable
   const svgW = Math.max(880, dailySeries.length * 14 + 64);
@@ -1055,7 +1194,7 @@ export function SocialActivityMonitorPage() {
         <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              Tổng thả cảm xúc
+              {platformFilter === "tiktok" ? "Tổng thả tim TikTok" : "Tổng thả cảm xúc"}
             </span>
             <div className="rounded-xl bg-rose-50 p-2 text-rose-600">
               <Heart className="h-4 w-4" />
@@ -1066,25 +1205,40 @@ export function SocialActivityMonitorPage() {
               {loading && !data ? "…" : formatNumber(data?.totals.reactions)}
             </span>
           </div>
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
-            {EMOTION_META.map((em) => {
-              const cnt = data?.totals.reactions_breakdown?.[em.key] || 0;
-              return (
-                <span
-                  key={em.key}
-                  title={`${em.label}: ${formatNumber(cnt)}`}
-                  className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[11px] font-bold ${
-                    cnt > 0
-                      ? em.badgeCls
-                      : "border-slate-100 bg-slate-50 text-slate-400"
-                  }`}
-                >
-                  <span>{em.emoji}</span>
-                  <span>{formatNumber(cnt)}</span>
-                </span>
-              );
-            })}
-          </div>
+          {platformFilter === "tiktok" ? (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">
+                <span>❤️</span>
+                <span>{formatNumber(data?.totals.reactions)} Tim</span>
+              </span>
+              <span className="text-[11px] text-slate-500">
+                • Tỷ lệ Tim/Xem:{" "}
+                <strong className="text-slate-700">
+                  {tiktokOverview.periodHeartRateText}
+                </strong>
+              </span>
+            </div>
+          ) : (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
+              {EMOTION_META.map((em) => {
+                const cnt = data?.totals.reactions_breakdown?.[em.key] || 0;
+                return (
+                  <span
+                    key={em.key}
+                    title={`${em.label}: ${formatNumber(cnt)}`}
+                    className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[11px] font-bold ${
+                      cnt > 0
+                        ? em.badgeCls
+                        : "border-slate-100 bg-slate-50 text-slate-400"
+                    }`}
+                  >
+                    <span>{em.emoji}</span>
+                    <span>{formatNumber(cnt)}</span>
+                  </span>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs">
@@ -1614,24 +1768,33 @@ export function SocialActivityMonitorPage() {
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5">
-                {EMOTION_META.map((em) => {
-                  const v = inspectedDay.reactionsBreakdown?.[em.key] || 0;
-                  return (
-                    <span
-                      key={em.key}
-                      className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[11px] font-bold ${
-                        v > 0
-                          ? "border-sky-200 bg-white text-slate-800"
-                          : "border-transparent text-slate-400"
-                      }`}
-                    >
-                      <span>{em.emoji}</span>
-                      <span>{formatNumber(v)}</span>
-                    </span>
-                  );
-                })}
-              </div>
+              {platformFilter === "tiktok" ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-bold text-rose-700">
+                    <span>❤️</span>
+                    <span>{formatNumber(inspectedDay.reactions)} Tim</span>
+                  </span>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {EMOTION_META.map((em) => {
+                    const v = inspectedDay.reactionsBreakdown?.[em.key] || 0;
+                    return (
+                      <span
+                        key={em.key}
+                        className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[11px] font-bold ${
+                          v > 0
+                            ? "border-sky-200 bg-white text-slate-800"
+                            : "border-transparent text-slate-400"
+                        }`}
+                      >
+                        <span>{em.emoji}</span>
+                        <span>{formatNumber(v)}</span>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1648,7 +1811,10 @@ export function SocialActivityMonitorPage() {
               <p className="text-xs text-slate-500">
                 So sánh <strong>{activeMetricMeta.label.toLowerCase()}</strong> giữa từng bài viết từ{" "}
                 <strong>{isoToDmy(appliedStartIso)}</strong> đến{" "}
-                <strong>{isoToDmy(appliedEndIso)}</strong> — bấm vào cột bất kỳ để tách riêng 6 cảm xúc.
+                <strong>{isoToDmy(appliedEndIso)}</strong> —{" "}
+                {platformFilter === "tiktok"
+                  ? "bấm vào cột bất kỳ để xem ❤️ Tim & tỷ lệ tương tác của bài đó."
+                  : "bấm vào cột bất kỳ để tách riêng 6 cảm xúc."}
               </p>
             </div>
 
@@ -1704,7 +1870,7 @@ export function SocialActivityMonitorPage() {
                 style={{
                   minWidth:
                     chartPosts.length > 14
-                      ? `${chartPosts.length * 52}px`
+                      ? `${chartPosts.length * 56}px`
                       : "100%",
                 }}
               >
@@ -1724,6 +1890,10 @@ export function SocialActivityMonitorPage() {
                         ? Math.max(6, Math.round((val / postChartAxisMax) * 100))
                         : 2;
                     const pMeta = PLATFORM_META[post.platform];
+                    const rxTooltipLabel =
+                      post.platform === "tiktok"
+                        ? `❤️ Tim: ${formatNumber(post.reactions)}`
+                        : `Cảm xúc: ${post.reactions}`;
 
                     return (
                       <button
@@ -1734,7 +1904,7 @@ export function SocialActivityMonitorPage() {
                             prev === pKey ? null : pKey
                           )
                         }
-                        title={`${pMeta.label} (${isoToDmy(post.publish_date) || "—"}) • ${post.title}\nTổng tương tác: ${post.engagements} | Cảm xúc: ${post.reactions} | Bình luận: ${post.comments} | Chia sẻ: ${post.shares} | Lượt xem: ${post.views}`}
+                        title={`${pMeta.label} (${isoToDmy(post.publish_date) || "—"}) • ${post.title}\nTổng tương tác: ${post.engagements} | ${rxTooltipLabel} | Bình luận: ${post.comments} | Chia sẻ: ${post.shares} | Lượt xem: ${post.views}`}
                         className={`group flex flex-col items-center justify-end h-[190px] rounded-xl px-1 pt-2 transition focus:outline-none ${
                           isSelected
                             ? "bg-sky-50 ring-2 ring-[#0284C7]"
@@ -1798,6 +1968,14 @@ export function SocialActivityMonitorPage() {
                         >
                           {shortDate}
                         </span>
+                        {post.platform === "tiktok" && (
+                          <span
+                            title={`Lượt thả tim TikTok: ${formatNumber(post.reactions)}`}
+                            className="inline-flex items-center gap-0.5 rounded border border-rose-200/80 bg-rose-50 px-1 py-0.5 text-[9.5px] font-bold leading-none text-rose-700 whitespace-nowrap"
+                          >
+                            ❤️ {formatCompact(post.reactions)} Tim
+                          </span>
+                        )}
                       </button>
                     );
                   })}
@@ -1807,82 +1985,295 @@ export function SocialActivityMonitorPage() {
           )}
         </div>
 
-        {/* 6-Emotion Reaction Breakdown Card */}
-        <div className="xl:col-span-4 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-extrabold text-slate-900">
-                Biểu đồ thả cảm xúc
-              </h2>
-              <span className="rounded-full bg-rose-50 px-2.5 py-0.5 text-xs font-extrabold text-rose-600 border border-rose-200">
-                Tổng: {formatNumber(emotionTotalSum)}
-              </span>
-            </div>
-
-            {selectedPost ? (
-              <div className="mt-2 rounded-xl border border-sky-200 bg-sky-50/70 p-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <PlatformBrandLogo platform={selectedPost.platform} size={18} />
-                    <span className="text-xs font-bold text-[#0284C7] truncate">
-                      Đang xem riêng 1 bài viết
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedPostKey(null)}
-                    className="text-[11px] font-bold text-slate-500 hover:text-slate-800"
-                  >
-                    Xem tất cả
-                  </button>
-                </div>
-                <p className="mt-1 line-clamp-2 text-xs font-semibold text-slate-800">
-                  {selectedPost.title}
-                </p>
+        {/* 6-Emotion Reaction Breakdown Card OR Dedicated TikTok Heart & Performance Card */}
+        {platformFilter === "tiktok" ? (
+          <div
+            data-testid="tiktok-heart-performance-card"
+            className="xl:col-span-4 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs flex flex-col justify-between"
+          >
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-base font-extrabold text-slate-900">
+                  ❤️ Thả tim &amp; Hiệu suất TikTok
+                </h2>
+                <span className="rounded-full bg-rose-50 px-2.5 py-0.5 text-xs font-extrabold text-rose-600 border border-rose-200">
+                  ❤️ {formatNumber(tiktokOverview.focus.likes)} tim
+                </span>
               </div>
-            ) : (
-              <p className="mt-1 text-xs text-slate-500">
-                Phân bổ chi tiết 6 cảm xúc trong giai đoạn {isoToDmy(appliedStartIso)} – {isoToDmy(appliedEndIso)}.
-              </p>
-            )}
 
-            <div className="mt-4 space-y-3">
-              {EMOTION_META.map((em) => {
-                const count = Math.max(0, emotionTargetBreakdown[em.key] || 0);
-                const pct =
-                  emotionTotalSum > 0
-                    ? Math.round((count / emotionTotalSum) * 1000) / 10
-                    : 0;
-                return (
-                  <div key={em.key}>
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="inline-flex items-center gap-2 font-bold text-slate-800">
-                        <span className="text-base leading-none">{em.emoji}</span>
-                        <span>{em.label}</span>
-                      </span>
-                      <span className="font-extrabold text-slate-900">
-                        {formatNumber(count)}{" "}
-                        <span className="font-semibold text-slate-400">
-                          ({pct}%)
-                        </span>
+              {selectedPost && selectedPost.platform === "tiktok" ? (
+                <div className="mt-2 rounded-xl border border-sky-200 bg-sky-50/70 p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <PlatformBrandLogo platform="tiktok" size={18} />
+                      <span className="text-xs font-bold text-[#0284C7] truncate">
+                        Đang xem riêng 1 bài TikTok
                       </span>
                     </div>
-                    <div className="mt-1.5 h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
-                      <div
-                        className={`h-full rounded-full transition-all duration-300 ${em.bgBar}`}
-                        style={{ width: `${count > 0 ? Math.max(4, pct) : 0}%` }}
-                      />
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPostKey(null)}
+                      className="text-[11px] font-bold text-slate-500 hover:text-slate-800"
+                    >
+                      Xem tất cả
+                    </button>
                   </div>
-                );
-              })}
+                  <p className="mt-1 line-clamp-2 text-xs font-semibold text-slate-800">
+                    {selectedPost.title}
+                  </p>
+                </div>
+              ) : (
+                <p className="mt-1 text-xs text-slate-500">
+                  Thống kê lượt thả tim &amp; tỷ lệ chuyển đổi tương tác TikTok từ{" "}
+                  <strong>{isoToDmy(appliedStartIso)}</strong> đến{" "}
+                  <strong>{isoToDmy(appliedEndIso)}</strong>.
+                </p>
+              )}
+
+              {/* 1. TikTok Hearts Bar in Date Range X -> Y */}
+              <div className="mt-3.5 rounded-xl border border-rose-100 bg-gradient-to-br from-rose-50/80 via-white to-pink-50/60 p-3.5">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-extrabold text-slate-900">
+                    <span className="text-base leading-none">❤️</span>
+                    <span>Lượt thả tim (Likes)</span>
+                  </span>
+                  <span className="font-black text-rose-600 text-sm">
+                    {formatNumber(tiktokOverview.focus.likes)}{" "}
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      ({tiktokOverview.focus.heartSharePct}% tương tác)
+                    </span>
+                  </span>
+                </div>
+                <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-rose-100/90">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-[#FE2C55] via-rose-500 to-pink-500 transition-all duration-300"
+                    style={{
+                      width: `${
+                        tiktokOverview.focus.likes > 0
+                          ? Math.max(6, Math.min(100, tiktokOverview.focus.heartSharePct))
+                          : 0
+                      }%`,
+                    }}
+                  />
+                </div>
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                  <span>
+                    👁️ Lượt xem:{" "}
+                    <strong className="text-teal-700">
+                      {formatNumber(tiktokOverview.focus.views)}
+                    </strong>
+                  </span>
+                  <span>
+                    💬 Bình luận:{" "}
+                    <strong className="text-slate-800">
+                      {formatNumber(tiktokOverview.focus.comments)}
+                    </strong>
+                  </span>
+                  <span>
+                    ↗️ Chia sẻ:{" "}
+                    <strong className="text-slate-800">
+                      {formatNumber(tiktokOverview.focus.shares)}
+                    </strong>
+                  </span>
+                </div>
+              </div>
+
+              {/* 2. Engagement Rate & Heart Rate */}
+              <div className="mt-3 grid grid-cols-2 gap-2.5">
+                <div className="rounded-xl border border-sky-100 bg-sky-50/55 p-3">
+                  <div className="text-[11px] font-bold text-slate-600">
+                    📈 Engagement Rate
+                  </div>
+                  <div className="mt-1 text-lg font-black text-[#0284C7]">
+                    {tiktokOverview.focus.engagementRateText}
+                  </div>
+                  <div className="mt-0.5 text-[10.5px] text-slate-500">
+                    Tương tác / Lượt xem (
+                    {formatCompact(tiktokOverview.focus.engagements)}/
+                    {formatCompact(tiktokOverview.focus.views)})
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-rose-100 bg-rose-50/55 p-3">
+                  <div className="text-[11px] font-bold text-slate-600">
+                    ❤️ Heart Rate
+                  </div>
+                  <div className="mt-1 text-lg font-black text-rose-600">
+                    {tiktokOverview.focus.heartRateText}
+                  </div>
+                  <div className="mt-0.5 text-[10.5px] text-slate-500">
+                    Thả tim / Lượt xem (
+                    {formatCompact(tiktokOverview.focus.likes)}/
+                    {formatCompact(tiktokOverview.focus.views)})
+                  </div>
+                </div>
+              </div>
+
+              {/* 3. TikTok Channel Overview from accounts */}
+              <div className="mt-3 rounded-xl border border-slate-200/90 bg-slate-50/75 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-slate-900">
+                    📊 Tổng quan kênh TikTok
+                  </span>
+                  {tiktokOverview.displayName && (
+                    <span className="max-w-[155px] truncate rounded-md bg-white px-2 py-0.5 text-[10.5px] font-bold text-slate-700 border border-slate-200">
+                      {tiktokOverview.displayName}
+                    </span>
+                  )}
+                </div>
+
+                {tiktokOverview.connected ? (
+                  <>
+                    <div className="mt-2.5 grid grid-cols-3 gap-2 text-center">
+                      <div className="rounded-lg bg-white p-2 border border-slate-200/70">
+                        <div className="text-[10.5px] font-semibold text-slate-500">
+                          Follower
+                        </div>
+                        <div className="mt-0.5 text-xs font-extrabold text-slate-900">
+                          {formatNumber(tiktokOverview.followers)}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-white p-2 border border-slate-200/70">
+                        <div className="text-[10.5px] font-semibold text-slate-500">
+                          Tổng Tim kênh
+                        </div>
+                        <div className="mt-0.5 text-xs font-extrabold text-rose-600">
+                          {formatNumber(tiktokOverview.channelTotalLikes)}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-white p-2 border border-slate-200/70">
+                        <div className="text-[10.5px] font-semibold text-slate-500">
+                          Bài công khai
+                        </div>
+                        <div className="mt-0.5 text-xs font-extrabold text-[#0284C7]">
+                          {formatNumber(tiktokOverview.publicPostsTotal)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {tiktokOverview.missingScopes.length > 0 && (
+                      <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-900">
+                        <span className="leading-snug">
+                          Cần bật thêm quyền Display API{" "}
+                          <code className="rounded bg-amber-100 px-1 py-0.5 font-bold">
+                            {tiktokOverview.missingScopes.join(" + ")}
+                          </code>{" "}
+                          để đồng bộ đủ chỉ số kênh &amp; video.
+                        </span>
+                        <Link
+                          to="/social/accounts"
+                          className="shrink-0 rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-amber-700"
+                        >
+                          Cấp quyền
+                        </Link>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="mt-2 flex items-center justify-between gap-2.5 rounded-lg border border-dashed border-slate-300 bg-white p-2.5">
+                    <span className="text-[11px] leading-snug text-slate-600">
+                      {tiktokOverview.hasAnyAccountRow
+                        ? "Token TikTok cần kết nối lại (kèm quyền user.info.stats + video.list) để cập nhật Follower, Tổng Tim và bài công khai."
+                        : "Chưa kết nối tài khoản TikTok. Hãy kết nối kênh kèm quyền Display API user.info.stats + video.list."}
+                    </span>
+                    <Link
+                      to="/social/accounts"
+                      className="shrink-0 rounded-lg bg-[#0284C7] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-[#0369A1]"
+                    >
+                      Tài khoản MXH
+                    </Link>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-4 rounded-xl bg-slate-50 p-3 text-[11px] leading-relaxed text-slate-600 border border-slate-100">
+              <strong>Ghi chú TikTok:</strong> TikTok thống kê trên các bài đăng công khai (
+              <code className="rounded bg-slate-200/70 px-1 py-0.5 text-[10.5px] font-bold text-slate-800">
+                PUBLIC_TO_EVERYONE
+              </code>
+              ) với 4 chỉ số gốc: <strong>Lượt xem</strong>,{" "}
+              <strong>❤️ Thả tim</strong>, <strong>Bình luận</strong> và{" "}
+              <strong>Chia sẻ</strong>.
             </div>
           </div>
+        ) : (
+          <div className="xl:col-span-4 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-base font-extrabold text-slate-900">
+                  Biểu đồ thả cảm xúc
+                </h2>
+                <span className="rounded-full bg-rose-50 px-2.5 py-0.5 text-xs font-extrabold text-rose-600 border border-rose-200">
+                  Tổng: {formatNumber(emotionTotalSum)}
+                </span>
+              </div>
 
-          <div className="mt-4 rounded-xl bg-slate-50 p-3 text-[11px] leading-relaxed text-slate-500">
-            <strong>Ghi chú dữ liệu:</strong> Facebook Fanpage trả đầy đủ 6 loại cảm xúc (Thích, Yêu thích, Haha, Wow, Buồn, Phẫn nộ). TikTok ghi nhận lượt thả tim vào nhóm Thích/Tim; Zalo OA cung cấp Lượt xem &amp; Chia sẻ bài viết.
+              {selectedPost ? (
+                <div className="mt-2 rounded-xl border border-sky-200 bg-sky-50/70 p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <PlatformBrandLogo platform={selectedPost.platform} size={18} />
+                      <span className="text-xs font-bold text-[#0284C7] truncate">
+                        Đang xem riêng 1 bài viết
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPostKey(null)}
+                      className="text-[11px] font-bold text-slate-500 hover:text-slate-800"
+                    >
+                      Xem tất cả
+                    </button>
+                  </div>
+                  <p className="mt-1 line-clamp-2 text-xs font-semibold text-slate-800">
+                    {selectedPost.title}
+                  </p>
+                </div>
+              ) : (
+                <p className="mt-1 text-xs text-slate-500">
+                  Phân bổ chi tiết 6 cảm xúc trong giai đoạn {isoToDmy(appliedStartIso)} – {isoToDmy(appliedEndIso)}.
+                </p>
+              )}
+
+              <div className="mt-4 space-y-3">
+                {EMOTION_META.map((em) => {
+                  const count = Math.max(0, emotionTargetBreakdown[em.key] || 0);
+                  const pct =
+                    emotionTotalSum > 0
+                      ? Math.round((count / emotionTotalSum) * 1000) / 10
+                      : 0;
+                  return (
+                    <div key={em.key}>
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="inline-flex items-center gap-2 font-bold text-slate-800">
+                          <span className="text-base leading-none">{em.emoji}</span>
+                          <span>{em.label}</span>
+                        </span>
+                        <span className="font-extrabold text-slate-900">
+                          {formatNumber(count)}{" "}
+                          <span className="font-semibold text-slate-400">
+                            ({pct}%)
+                          </span>
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${em.bgBar}`}
+                          style={{ width: `${count > 0 ? Math.max(4, pct) : 0}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="mt-4 rounded-xl bg-slate-50 p-3 text-[11px] leading-relaxed text-slate-500">
+              <strong>Ghi chú dữ liệu:</strong> Facebook Fanpage trả đầy đủ 6 loại cảm xúc (Thích, Yêu thích, Haha, Wow, Buồn, Phẫn nộ). TikTok ghi nhận lượt thả tim vào nhóm Thích/Tim; Zalo OA cung cấp Lượt xem &amp; Chia sẻ bài viết.
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* SECTION 3: DETAILED PER-POST ENGAGEMENT TABLE */}
@@ -2025,7 +2416,19 @@ export function SocialActivityMonitorPage() {
                       </td>
 
                       <td className="px-3 py-3">
-                        {post.reactions > 0 ? (
+                        {post.platform === "tiktok" ? (
+                          <span
+                            title={`Lượt thả tim TikTok: ${formatNumber(post.reactions)}`}
+                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-bold ${
+                              post.reactions > 0
+                                ? "border-rose-200 bg-rose-50 text-rose-700"
+                                : "border-slate-200 bg-slate-50 text-slate-500"
+                            }`}
+                          >
+                            <span>❤️</span>
+                            <span>{formatNumber(post.reactions)} Tim</span>
+                          </span>
+                        ) : post.reactions > 0 ? (
                           <div className="flex flex-wrap items-center gap-1">
                             {nonZeroEmotions.length > 0 ? (
                               nonZeroEmotions.map((em) => (

@@ -5,6 +5,8 @@ import hmac
 import json
 import os
 from pathlib import Path
+import re
+import threading
 import time
 import urllib.parse
 from datetime import timedelta
@@ -23,13 +25,65 @@ from social_providers.base import (
     env_bool,
     get_verified_tiktok_prefixes,
     is_public_https_url,
+    safe_provider_chunk_put_request,
     safe_provider_json_request,
 )
 from social_config_store import social_cfg
 from social_security import SocialAPIError, redact_sensitive_text, utc_now
+from tiktok_media_reshape import TIKTOK_IMAGE_RESHAPE_MODES, TIKTOK_VIDEO_RESHAPE_MODES
 
 
 TIKTOK_ALLOWED_HOSTS = frozenset({"open.tiktokapis.com", "www.tiktok.com"})
+TIKTOK_UPLOAD_HOST_SUFFIXES = (".tiktokapis.com", ".tiktokv.com")
+TIKTOK_MIN_CHUNK_BYTES = 5 * 1024 * 1024
+TIKTOK_TARGET_CHUNK_BYTES = 10 * 1024 * 1024
+
+_CLIENT_TOKEN_LOCK = threading.Lock()
+_CLIENT_TOKEN_CACHE: dict[str, tuple[SecretStr, float]] = {}
+
+_CML_SCOPE_UNAVAILABLE_MESSAGE = (
+    "Ứng dụng TikTok hiện chưa bật quyền discovery.cml.read (Commercial Music Library). "
+    "Bạn vẫn có thể dùng Tự động ghép nhạc (auto_add_music) hoặc chọn nhạc trực tiếp trong Hộp thư TikTok."
+)
+
+
+def clear_tiktok_client_token_cache() -> None:
+    """Clear in-memory TikTok client_credentials token cache (used by tests and config rotation)."""
+    with _CLIENT_TOKEN_LOCK:
+        _CLIENT_TOKEN_CACHE.clear()
+
+
+def compute_tiktok_video_chunks(video_size: int) -> tuple[int, int, list[tuple[int, int]]]:
+    """
+    Compute `(chunk_size, total_chunk_count, [(slice_start, slice_length), ...])`
+    following TikTok Content Posting API v2 `FILE_UPLOAD` transfer rules:
+    - `< 5 MiB`: 1 whole-file chunk (`chunk_size = video_size`, `total_chunk_count = 1`)
+    - `>= 5 MiB`: `chunk_size = min(video_size, 10 MiB)`, `total_chunk_count = floor(video_size / chunk_size)`,
+      with the final chunk (`idx == total_chunk_count - 1`) absorbing the trailing remainder (`<= 20 MiB < 128 MiB`).
+    """
+    if video_size <= 0:
+        raise SocialAPIError(
+            status_code=422,
+            code="empty_video_file",
+            message="Tệp video TikTok rỗng (0 byte).",
+            retryable=False,
+            platform="tiktok",
+        )
+    if video_size < TIKTOK_MIN_CHUNK_BYTES:
+        chunk_size = int(video_size)
+        total_chunk_count = 1
+    else:
+        chunk_size = min(int(video_size), TIKTOK_TARGET_CHUNK_BYTES)
+        total_chunk_count = int(video_size) // chunk_size
+        if total_chunk_count == 1:
+            chunk_size = int(video_size)
+
+    ranges: list[tuple[int, int]] = []
+    for idx in range(total_chunk_count):
+        offset = idx * chunk_size
+        part_len = (int(video_size) - offset) if (idx == total_chunk_count - 1) else chunk_size
+        ranges.append((offset, part_len))
+    return chunk_size, total_chunk_count, ranges
 TIKTOK_AUTHORIZE_URL = "https://www.tiktok.com/v2/auth/authorize/"
 TIKTOK_API_BASE_URL = "https://open.tiktokapis.com"
 TIKTOK_DEFAULT_SCOPES = ("user.info.basic", "video.publish", "video.upload")
@@ -172,7 +226,15 @@ class TikTokProvider:
         raw = social_cfg("TIKTOK_OAUTH_SCOPES")
         if not raw:
             return TIKTOK_DEFAULT_SCOPES
-        allowed = {"user.info.basic", "video.publish", "video.upload", "video.list", "video.manage"}
+        allowed = {
+            "user.info.basic",
+            "user.info.profile",
+            "user.info.stats",
+            "video.publish",
+            "video.upload",
+            "video.list",
+            "video.manage",
+        }
         parsed = [item.strip() for item in raw.split(",") if item.strip() in allowed]
         return tuple(dict.fromkeys(["user.info.basic", *parsed]))
 
@@ -197,7 +259,7 @@ class TikTokProvider:
             has_manage = configured and "video.manage" in scopes
 
         can_photo = bool((has_publish or has_upload) and verified_prefixes)
-        can_video = bool(has_publish and verified_prefixes)
+        can_video = bool(has_publish)
 
         warnings: list[str] = []
         if not configured:
@@ -208,7 +270,7 @@ class TikTokProvider:
             )
         if not verified_prefixes:
             warnings.append(
-                "Chưa cấu hình TIKTOK_VERIFIED_MEDIA_PREFIXES HTTPS đã xác minh trong TikTok Developer Portal; không thể PULL_FROM_URL cho ảnh/video."
+                "Chưa cấu hình TIKTOK_VERIFIED_MEDIA_PREFIXES HTTPS đã xác minh trong TikTok Developer Portal; bài PHOTO (PULL_FROM_URL) chưa khả dụng, nhưng bài VIDEO vẫn đăng trực tiếp qua FILE_UPLOAD."
             )
 
         return CapabilitySet(
@@ -220,7 +282,7 @@ class TikTokProvider:
             can_publish_text=False,
             can_publish_image=can_photo,
             can_publish_video=can_video,
-            can_upload_draft=bool(has_upload and verified_prefixes),
+            can_upload_draft=bool(has_upload),
             can_poll_status=bool(has_publish or has_upload),
             can_list_posts=has_list,
             can_edit_post=has_manage,
@@ -537,6 +599,10 @@ class TikTokProvider:
             "privacy_level",
             "title",
             "caption",
+            "description",
+            "music_sound_id",
+            "reshape_image_mode",
+            "reshape_video_mode",
             "disable_comment",
             "disable_duet",
             "disable_stitch",
@@ -583,13 +649,26 @@ class TikTokProvider:
                     platform=self.platform,
                 )
 
-        video_items = [m for m in media if isinstance(m, dict) and m.get("media_kind") == "video"]
+        effective_media = media if media else (payload["media"] if isinstance(payload.get("media"), list) else [])
+        video_items = [
+            m
+            for m in effective_media
+            if isinstance(m, dict)
+            and (
+                m.get("media_kind") == "video"
+                or Path(str(m.get("filename") or "")).suffix.lower() in TIKTOK_VIDEO_EXTENSIONS
+            )
+        ]
         photo_items = [
             m
-            for m in media
+            for m in effective_media
             if isinstance(m, dict)
-            and m.get("media_kind") == "image"
             and m.get("role") != "video_cover"
+            and m not in video_items
+            and (
+                m.get("media_kind") == "image"
+                or Path(str(m.get("filename") or "")).suffix.lower() in (TIKTOK_PHOTO_EXTENSIONS | {".png"})
+            )
         ]
 
         if video_items and (photo_items or payload.get("media_urls")):
@@ -696,16 +775,9 @@ class TikTokProvider:
                     message="TikTok VIDEO chỉ hỗ trợ định dạng .mp4, .webm hoặc .mov.",
                     platform=self.platform,
                 )
-            if verified_prefixes:
-                v_url = build_public_media_url(str(vid_item["bucket"]), str(vid_item["filename"]), platform=self.platform)
-                if not _url_matches_verified_prefix(v_url, verified_prefixes):
-                    raise SocialAPIError(
-                        status_code=409,
-                        code="tiktok_unverified_media_domain",
-                        message="SOCIAL_MEDIA_PUBLIC_BASE_URL chưa khớp với prefix HTTPS đã xác minh trong TIKTOK_VERIFIED_MEDIA_PREFIXES.",
-                        platform=self.platform,
-                    )
+            # Note: TikTok VIDEO streams directly via FILE_UPLOAD without requiring TIKTOK_VERIFIED_MEDIA_PREFIXES.
 
+        req_img_reshape = str(payload.get("reshape_image_mode") or "keep").strip()
         photo_count = len(photo_items)
         if inferred_type == "PHOTO":
             for item in photo_items:
@@ -765,8 +837,9 @@ class TikTokProvider:
                     )
                 for item in photo_items:
                     item_ext = Path(str(item["filename"])).suffix.lower()
-                    check_bucket = "social" if item_ext == ".png" else str(item["bucket"])
-                    check_name = "tt_converted.jpg" if item_ext == ".png" else str(item["filename"])
+                    will_write_social_jpg = item_ext == ".png" or req_img_reshape != "keep"
+                    check_bucket = "social" if will_write_social_jpg else str(item["bucket"])
+                    check_name = "ttimg_converted.jpg" if will_write_social_jpg else str(item["filename"])
                     candidate_url = build_public_media_url(check_bucket, check_name, platform=self.platform)
                     if not _url_matches_verified_prefix(candidate_url, verified_prefixes):
                         raise SocialAPIError(
@@ -776,7 +849,7 @@ class TikTokProvider:
                             platform=self.platform,
                         )
 
-        for str_key, limit in (("title", 90), ("caption", 2200)):
+        for str_key, limit in (("title", 90), ("caption", 2200), ("description", 4000)):
             if str_key in payload and payload[str_key] is not None:
                 if not isinstance(payload[str_key], str) or len(payload[str_key].strip()) > limit:
                     raise SocialAPIError(
@@ -786,6 +859,45 @@ class TikTokProvider:
                         platform=self.platform,
                     )
                 cleaned[str_key] = payload[str_key].strip()
+
+        if "music_sound_id" in payload and payload["music_sound_id"] is not None:
+            if not isinstance(payload["music_sound_id"], str):
+                raise SocialAPIError(
+                    status_code=422,
+                    code="invalid_music_sound_id",
+                    message="Trường music_sound_id của TikTok phải là chuỗi văn bản.",
+                    platform=self.platform,
+                )
+            clean_music_id = payload["music_sound_id"].strip()
+            if len(clean_music_id) > 128 or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean_music_id):
+                raise SocialAPIError(
+                    status_code=422,
+                    code="invalid_music_sound_id",
+                    message="Trường music_sound_id của TikTok không hợp lệ (tối đa 128 ký tự).",
+                    platform=self.platform,
+                )
+            if clean_music_id:
+                cleaned["music_sound_id"] = clean_music_id
+
+        if "reshape_image_mode" in payload and payload["reshape_image_mode"] is not None:
+            if not isinstance(payload["reshape_image_mode"], str) or payload["reshape_image_mode"].strip() not in TIKTOK_IMAGE_RESHAPE_MODES:
+                raise SocialAPIError(
+                    status_code=422,
+                    code="invalid_reshape_image_mode",
+                    message="Trường reshape_image_mode của TikTok không hợp lệ.",
+                    platform=self.platform,
+                )
+            cleaned["reshape_image_mode"] = payload["reshape_image_mode"].strip()
+
+        if "reshape_video_mode" in payload and payload["reshape_video_mode"] is not None:
+            if not isinstance(payload["reshape_video_mode"], str) or payload["reshape_video_mode"].strip() not in TIKTOK_VIDEO_RESHAPE_MODES:
+                raise SocialAPIError(
+                    status_code=422,
+                    code="invalid_reshape_video_mode",
+                    message="Trường reshape_video_mode của TikTok không hợp lệ.",
+                    platform=self.platform,
+                )
+            cleaned["reshape_video_mode"] = payload["reshape_video_mode"].strip()
 
         for bool_key in (
             "disable_comment",
@@ -921,6 +1033,7 @@ class TikTokProvider:
             )
 
         caption = str(opts.get("caption") or payload.body_text or "").strip()[:2200]
+        music_sound_id = str(opts.get("music_sound_id") or "").strip()[:128]
         auth_headers = {"Authorization": f"Bearer {account.access_token.get_secret_value()}"}
 
         eff_disable_comment = bool(opts.get("disable_comment", False)) or bool(creator_info.get("comment_disabled", False))
@@ -937,14 +1050,36 @@ class TikTokProvider:
                     "TikTok VIDEO chỉ hỗ trợ định dạng .mp4, .webm hoặc .mov.",
                     platform=self.platform,
                 )
-            vid_url = vid.public_url or build_public_media_url(vid.bucket, vid.filename, platform=self.platform)
-            if not _url_matches_verified_prefix(vid_url, verified_prefixes):
-                raise SocialAPIError(
-                    409,
-                    "tiktok_unverified_media_domain",
-                    "URL video không thuộc domain HTTPS đã xác minh trong TIKTOK_VERIFIED_MEDIA_PREFIXES.",
-                    platform=self.platform,
-                )
+
+            local_video_path = Path(vid.local_path) if vid.local_path else None
+            use_file_upload = bool(
+                local_video_path is not None
+                and local_video_path.is_file()
+                and not local_video_path.is_symlink()
+            )
+
+            if use_file_upload and local_video_path is not None:
+                video_size = int(os.path.getsize(local_video_path))
+                chunk_size, total_chunk_count, chunk_ranges = compute_tiktok_video_chunks(video_size)
+                source_info: dict[str, Any] = {
+                    "source": "FILE_UPLOAD",
+                    "video_size": video_size,
+                    "chunk_size": chunk_size,
+                    "total_chunk_count": total_chunk_count,
+                }
+            else:
+                vid_url = vid.public_url or build_public_media_url(vid.bucket, vid.filename, platform=self.platform)
+                if not _url_matches_verified_prefix(vid_url, verified_prefixes):
+                    raise SocialAPIError(
+                        409,
+                        "tiktok_unverified_media_domain",
+                        "URL video không thuộc domain HTTPS đã xác minh trong TIKTOK_VERIFIED_MEDIA_PREFIXES.",
+                        platform=self.platform,
+                    )
+                chunk_ranges = []
+                video_size = 0
+                source_info = {"source": "PULL_FROM_URL", "video_url": vid_url}
+
             if post_mode == "DIRECT_POST":
                 endpoint = f"{TIKTOK_API_BASE_URL}/v2/post/publish/video/init/"
                 video_post_info: dict[str, Any] = {
@@ -959,13 +1094,81 @@ class TikTokProvider:
                 for flag_key in ("brand_content_toggle", "brand_organic_toggle", "is_aigc"):
                     if opts.get(flag_key) is not None:
                         video_post_info[flag_key] = bool(opts[flag_key])
+                if music_sound_id:
+                    video_post_info["music_sound_id"] = music_sound_id
                 body: dict[str, Any] = {
                     "post_info": video_post_info,
-                    "source_info": {"source": "PULL_FROM_URL", "video_url": vid_url},
+                    "source_info": source_info,
                 }
             else:
                 endpoint = f"{TIKTOK_API_BASE_URL}/v2/post/publish/inbox/video/init/"
-                body = {"source_info": {"source": "PULL_FROM_URL", "video_url": vid_url}}
+                body = {"source_info": source_info}
+
+            resp = safe_provider_json_request(
+                endpoint,
+                method="POST",
+                headers=auth_headers,
+                json_body=body,
+                allowed_hosts=TIKTOK_ALLOWED_HOSTS,
+                platform=self.platform,
+            )
+            err_obj = resp.data.get("error") if isinstance(resp.data.get("error"), dict) else {}
+            err_code = str(err_obj.get("code") or "ok").strip()
+            self._check_tiktok_token_error(resp.status_code, err_code)
+
+            data = resp.data.get("data") if isinstance(resp.data.get("data"), dict) else {}
+            publish_id = str(data.get("publish_id") or "").strip()
+
+            if resp.status_code >= 400 or err_code != "ok" or not publish_id:
+                retryable = resp.status_code in {429, 500, 502, 503, 504} or err_code in TIKTOK_TRANSIENT_ERROR_CODES
+                return PublishResult(
+                    status="failed",
+                    retryable=retryable,
+                    retry_after_seconds=resp.retry_after_seconds,
+                    error_code=f"tiktok_{err_code}",
+                    error_message=redact_sensitive_text(err_obj.get("message") or "TikTok từ chối khởi tạo lệnh đăng video.", 220),
+                )
+
+            if use_file_upload and local_video_path is not None:
+                upload_url = str(data.get("upload_url") or "").strip()
+                if not upload_url:
+                    return PublishResult(
+                        status="failed",
+                        retryable=False,
+                        error_code="tiktok_missing_upload_url",
+                        error_message="TikTok không trả về upload_url cho chế độ tải tệp trực tiếp (FILE_UPLOAD).",
+                    )
+                ext_mime_map = {".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm"}
+                vid_mime = (
+                    vid.mime_type.strip()
+                    if (isinstance(vid.mime_type, str) and vid.mime_type.strip().startswith("video/"))
+                    else ext_mime_map.get(v_ext, "video/mp4")
+                )
+                for slice_start, slice_len in chunk_ranges:
+                    put_resp = safe_provider_chunk_put_request(
+                        upload_url,
+                        file_path=str(local_video_path),
+                        slice_start=slice_start,
+                        slice_length=slice_len,
+                        total_size=video_size,
+                        content_type=vid_mime,
+                        allowed_host_suffixes=TIKTOK_UPLOAD_HOST_SUFFIXES,
+                        platform=self.platform,
+                    )
+                    if put_resp.status_code not in {200, 201, 206}:
+                        retryable_put = put_resp.status_code in {429, 500, 502, 503, 504}
+                        return PublishResult(
+                            status="failed",
+                            retryable=retryable_put,
+                            retry_after_seconds=put_resp.retry_after_seconds,
+                            error_code=f"tiktok_upload_http_{put_resp.status_code}",
+                            error_message=f"Tải chunk video lên máy chủ TikTok không thành công (HTTP {put_resp.status_code}).",
+                        )
+                if callable(payload.checkpoint_fn):
+                    payload.checkpoint_fn(publish_id)
+
+            return PublishResult(status="publishing", provider_publish_id=publish_id)
+
         elif photos or opts.get("media_urls"):
             photo_urls: list[str] = list(opts.get("media_urls") or [])
             if not photo_urls:
@@ -991,18 +1194,34 @@ class TikTokProvider:
             if cover_idx < 0 or cover_idx >= len(photo_urls):
                 cover_idx = 0
 
+            raw_photo_desc = (
+                opts["description"]
+                if (isinstance(opts.get("description"), str) and opts["description"].strip())
+                else (opts.get("caption") or payload.body_text or "")
+            )
+            photo_description = str(raw_photo_desc).strip()[:4000]
+            photo_title = str(
+                opts["title"] if (opts.get("title") is not None) else (payload.title or "")
+            ).strip()[:90]
+
             endpoint = f"{TIKTOK_API_BASE_URL}/v2/post/publish/content/init/"
             post_info: dict[str, Any] = {
-                "title": str(opts.get("title") or payload.title or "")[:90],
-                "description": caption,
+                "title": photo_title,
+                "description": photo_description,
             }
             if post_mode == "DIRECT_POST":
                 post_info["privacy_level"] = privacy
                 post_info["disable_comment"] = eff_disable_comment
                 post_info["auto_add_music"] = bool(opts.get("auto_add_music", True))
-                for flag_key in ("brand_content_toggle", "brand_organic_toggle", "is_aigc"):
-                    if opts.get(flag_key) is not None:
-                        post_info[flag_key] = bool(opts[flag_key])
+                if music_sound_id:
+                    post_info["music_sound_id"] = music_sound_id
+            elif opts.get("auto_add_music") is not None:
+                post_info["auto_add_music"] = bool(opts["auto_add_music"])
+
+            for flag_key in ("brand_content_toggle", "brand_organic_toggle", "is_aigc"):
+                if opts.get(flag_key) is not None:
+                    post_info[flag_key] = bool(opts[flag_key])
+
             body = {
                 "post_info": post_info,
                 "source_info": {
@@ -1410,6 +1629,7 @@ class TikTokProvider:
 
         followers = 0
         total_likes = 0
+        video_count = 0
         if "user.info.stats" in scopes:
             u_resp = safe_provider_json_request(
                 f"{TIKTOK_API_BASE_URL}/v2/user/info/?fields=open_id,display_name,follower_count,likes_count,video_count",
@@ -1424,6 +1644,7 @@ class TikTokProvider:
             try:
                 followers = max(0, int(u_obj.get("follower_count") or 0))
                 total_likes = max(0, int(u_obj.get("likes_count") or 0))
+                video_count = max(0, int(u_obj.get("video_count") or 0))
             except (TypeError, ValueError):
                 pass
         else:
@@ -1496,7 +1717,255 @@ class TikTokProvider:
         return {
             "followers_count": followers,
             "likes_or_fans_count": total_likes,
+            "channel_video_count": video_count,
             "talking_about_count": 0,
             "posts": posts_out,
             "notes": notes or ["Lấy số liệu trực tiếp qua TikTok Display API v2."],
+        }
+
+    def _obtain_client_credentials_token(self, client_key: str, client_secret: str) -> SecretStr | None:
+        cache_key = hashlib.sha256(f"{client_key}:{client_secret}".encode("utf-8")).hexdigest()
+        now_mono = time.monotonic()
+        with _CLIENT_TOKEN_LOCK:
+            cached = _CLIENT_TOKEN_CACHE.get(cache_key)
+            if cached is not None and now_mono < cached[1]:
+                return cached[0]
+
+        resp = safe_provider_json_request(
+            f"{TIKTOK_API_BASE_URL}/v2/oauth/token/",
+            method="POST",
+            form_body={
+                "client_key": client_key,
+                "client_secret": client_secret,
+                "grant_type": "client_credentials",
+            },
+            allowed_hosts=TIKTOK_ALLOWED_HOSTS,
+            platform=self.platform,
+        )
+        token_source = resp.data
+        if not token_source.get("access_token") and isinstance(resp.data.get("data"), dict):
+            token_source = resp.data["data"]
+
+        err_raw = str(
+            resp.data.get("error")
+            or (resp.data.get("error") or {}).get("code")
+            if isinstance(resp.data.get("error"), dict)
+            else resp.data.get("error") or ""
+        ).strip().lower()
+
+        if resp.status_code in {401, 403} or err_raw in {
+            "scope_not_authorized",
+            "unauthorized_client",
+            "access_denied",
+            "invalid_scope",
+        }:
+            return None
+
+        access_token = str(token_source.get("access_token") or "").strip()
+        if resp.status_code >= 400 or not access_token:
+            raise SocialAPIError(
+                status_code=502,
+                code="tiktok_client_token_failed",
+                message="Không lấy được client access token từ TikTok OAuth v2.",
+                retryable=resp.status_code in {429, 500, 502, 503, 504},
+                platform=self.platform,
+            )
+
+        try:
+            expires_in = max(60, int(token_source.get("expires_in") or 7200))
+        except (TypeError, ValueError):
+            expires_in = 7200
+
+        ttl_seconds = max(30, min(86400, expires_in - 60))
+        secret_tok = SecretStr(access_token)
+        with _CLIENT_TOKEN_LOCK:
+            _CLIENT_TOKEN_CACHE[cache_key] = (secret_tok, time.monotonic() + ttl_seconds)
+        return secret_tok
+
+    def list_commercial_music(
+        self,
+        *,
+        region_code: str = "VN",
+        time_window: int = 7,
+        limit: int = 20,
+        genre: str = "ALL",
+    ) -> dict[str, Any]:
+        """
+        Fetch trending tracks from TikTok Commercial Music Library (CML).
+        Returns HTTP-200-compatible status payload (`available=False`, `reason_code='cml_scope_not_authorized'`)
+        when the TikTok app does not have `discovery.cml.read` enabled.
+        """
+        client_key, client_secret = self._credentials()
+        if not client_key or not client_secret:
+            return {
+                "available": False,
+                "reason_code": "provider_not_configured",
+                "message": "Chưa cấu hình TIKTOK_CLIENT_KEY và TIKTOK_CLIENT_SECRET cho TikTok.",
+                "items": [],
+            }
+
+        clean_region = re.sub(r"[^A-Za-z]", "", str(region_code or "VN")).upper()[:8] or "VN"
+        clean_window = max(1, min(90, int(time_window or 7)))
+        if clean_window <= 1:
+            date_range = "1DAY"
+        elif clean_window <= 7:
+            date_range = "7DAY"
+        elif clean_window <= 30:
+            date_range = "30DAY"
+        else:
+            date_range = "90DAY"
+        clean_limit = max(1, min(100, int(limit or 20)))
+
+        client_token = self._obtain_client_credentials_token(client_key, client_secret)
+        if client_token is None:
+            return {
+                "available": False,
+                "reason_code": "cml_scope_not_authorized",
+                "message": _CML_SCOPE_UNAVAILABLE_MESSAGE,
+                "items": [],
+            }
+
+        clean_genre = re.sub(r"[^A-Za-z0-9_&/\-]", "", str(genre or "ALL")).upper()[:40] or "ALL"
+        query_params = {
+            "country_code": clean_region,
+            "date_range": date_range,
+        }
+        if clean_genre != "ALL":
+            query_params["genre"] = clean_genre
+        query_str = urllib.parse.urlencode(query_params)
+        resp = safe_provider_json_request(
+            f"{TIKTOK_API_BASE_URL}/v2/discovery/cml/trending_list/?{query_str}",
+            method="GET",
+            headers={"Authorization": f"Bearer {client_token.get_secret_value()}"},
+            allowed_hosts=TIKTOK_ALLOWED_HOSTS,
+            platform=self.platform,
+        )
+
+        err_obj = resp.data.get("error") if isinstance(resp.data.get("error"), dict) else {}
+        err_code = str(
+            err_obj.get("code")
+            or (resp.data.get("error") if isinstance(resp.data.get("error"), str) else "")
+            or ("ok" if resp.status_code < 400 else "unknown")
+        ).strip().lower()
+
+        if resp.status_code in {401, 403} or err_code in {
+            "scope_not_authorized",
+            "access_token_invalid",
+            "permission_denied",
+            "unauthorized",
+            "invalid_scope",
+        }:
+            if err_code == "access_token_invalid":
+                cache_key = hashlib.sha256(f"{client_key}:{client_secret}".encode("utf-8")).hexdigest()
+                with _CLIENT_TOKEN_LOCK:
+                    _CLIENT_TOKEN_CACHE.pop(cache_key, None)
+            return {
+                "available": False,
+                "reason_code": "cml_scope_not_authorized",
+                "message": _CML_SCOPE_UNAVAILABLE_MESSAGE,
+                "items": [],
+            }
+
+        if resp.status_code >= 400 or err_code != "ok":
+            raise SocialAPIError(
+                status_code=502,
+                code=f"tiktok_cml_{err_code[:40]}",
+                message=redact_sensitive_text(
+                    err_obj.get("message") or "Không tải được danh sách Kho nhạc thương mại từ TikTok.",
+                    220,
+                ),
+                retryable=resp.status_code in {429, 500, 502, 503, 504} or err_code in TIKTOK_TRANSIENT_ERROR_CODES,
+                platform=self.platform,
+            )
+
+        raw_data = resp.data.get("data")
+        raw_tracks: list[Any] = []
+        if isinstance(raw_data, list):
+            raw_tracks = raw_data
+        elif isinstance(raw_data, dict):
+            for list_key in ("trending_list", "songs", "music_list", "items", "list"):
+                candidate_list = raw_data.get(list_key)
+                if isinstance(candidate_list, list):
+                    raw_tracks = candidate_list
+                    break
+
+        items: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for track in raw_tracks:
+            if not isinstance(track, dict):
+                continue
+            trending_clip = track.get("trending_song_clip") if isinstance(track.get("trending_song_clip"), dict) else {}
+            full_clip = track.get("full_duration_song_clip") if isinstance(track.get("full_duration_song_clip"), dict) else {}
+
+            clip_id = ""
+            for cand_id in (
+                track.get("song_clip_id"),
+                trending_clip.get("song_clip_id"),
+                full_clip.get("song_clip_id"),
+                track.get("music_sound_id"),
+                track.get("id"),
+            ):
+                s_id = str(cand_id or "").strip()
+                if s_id and s_id != "-1":
+                    clip_id = s_id[:128]
+                    break
+            if not clip_id or clip_id in seen_ids:
+                continue
+            seen_ids.add(clip_id)
+
+            title = redact_sensitive_text(
+                str(track.get("title") or track.get("commercial_music_name") or track.get("name") or f"Track #{clip_id[-6:]}").strip(),
+                180,
+            )
+            artist = redact_sensitive_text(
+                str(track.get("artist") or track.get("author") or "TikTok Commercial Audio").strip(),
+                140,
+            )
+            raw_dur = (
+                trending_clip.get("duration")
+                if trending_clip.get("duration") is not None
+                else (
+                    track.get("duration_sec")
+                    if track.get("duration_sec") is not None
+                    else (
+                        track.get("duration")
+                        if track.get("duration") is not None
+                        else full_clip.get("duration")
+                    )
+                )
+            )
+            try:
+                dur_val = max(0, int(round(float(raw_dur)))) if raw_dur is not None else 0
+            except (TypeError, ValueError):
+                dur_val = 0
+
+            raw_preview = str(
+                trending_clip.get("preview_url")
+                or track.get("preview_url")
+                or full_clip.get("preview_url")
+                or ""
+            ).strip()
+            preview_url = raw_preview if is_public_https_url(raw_preview) else None
+
+            raw_cover = str(track.get("cover_url") or track.get("thumbnail_url") or "").strip()
+            cover_url = raw_cover if is_public_https_url(raw_cover) else None
+
+            items.append(
+                {
+                    "song_clip_id": clip_id,
+                    "title": title,
+                    "artist": artist,
+                    "duration_sec": dur_val,
+                    "preview_url": preview_url,
+                    "cover_url": cover_url,
+                }
+            )
+            if len(items) >= clean_limit:
+                break
+
+        return {
+            "available": True,
+            "region_code": clean_region,
+            "time_window": clean_window,
+            "items": items,
         }

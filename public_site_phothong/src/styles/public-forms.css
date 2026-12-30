@@ -1,0 +1,135 @@
+.pdk-page,
+.pth-page {
+  --form-blue: #0a4ea3;
+  --form-blue-dark: #073a7a;
+  --form-red: #e31e24;
+  --form-ink: #03045e;
+  --form-muted: #6b7280;
+  --form-line: #d7dee8;
+  min-height: 100vh;
+  padding: 16px 12px 48px;
+  background: #eef2f7;
+  color: var(--form-ink);
+  font-family: "Segoe UI", Roboto, Arial, sans-serif;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.pdk-sheet,
+.pth-sheet {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 28px 22px 32px;
+  border: 1px solid var(--form-line);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 8px 30px rgba(15, 40, 80, .08);
+}
+
+.pdk-head,
+.pth-head {
+  margin-bottom: 22px;
+  padding-bottom: 18px;
+  border-bottom: 2px solid var(--form-blue);
+  text-align: center;
+}
+
+.pdk-logo,
+.pth-logo {
+  color: var(--form-ink);
+  font-size: 40px;
+  font-weight: 800;
+  letter-spacing: .5px;
+  line-height: 1.1;
+  text-decoration: none;
+}
+
+.pdk-logo span,
+.pth-logo span { color: var(--form-red); }
+.pdk-slogan,
+.pth-slogan { margin-top: 4px; color: var(--form-muted); font-size: 13px; letter-spacing: 1.5px; text-transform: uppercase; }
+.pdk-title,
+.pth-title { margin-top: 18px; font-size: 26px; font-weight: 800; }
+.pdk-subtitle,
+.pth-subtitle { margin-top: 2px; color: var(--form-blue); font-size: 17px; font-weight: 700; text-transform: uppercase; }
+.pdk-kinhgui,
+.pth-kinhgui { margin-top: 12px; font-size: 14px; font-style: italic; }
+.pdk-intro,
+.pth-intro { margin-top: 6px; color: var(--form-muted); font-size: 14px; }
+.pdk-sec,
+.pth-sec { margin-top: 26px; }
+.pdk-sec-title,
+.pth-sec-title { margin-bottom: 14px; padding-bottom: 6px; border-bottom: 2px solid var(--form-blue); color: var(--form-blue-dark); font-size: 16px; font-weight: 800; text-transform: uppercase; }
+.pdk-sec-title em,
+.pth-sec-title em { margin-right: 6px; color: var(--form-red); font-style: normal; }
+.pdk-field,
+.pth-field { display: block; margin-bottom: 13px; font-size: 13.5px; font-weight: 600; }
+.pdk-field > span,
+.pth-field > span { display: block; margin-bottom: 4px; }
+.pdk-field b,
+.pth-field b { color: var(--form-red); }
+.pdk-input,
+.pdk-textarea,
+.pth-input,
+.pth-textarea { width: 100%; border: 1px solid var(--form-line); border-radius: 8px; padding: 10px 12px; background: #fbfcfe; color: var(--form-ink); font-family: inherit; font-size: 15px; font-weight: 400; transition: border-color .15s, box-shadow .15s; }
+.pdk-input:focus,
+.pdk-textarea:focus,
+.pth-input:focus,
+.pth-textarea:focus { outline: none; border-color: var(--form-blue); background: #fff; box-shadow: 0 0 0 3px rgba(10, 78, 163, .12); }
+.pdk-textarea,
+.pth-textarea { display: block; resize: vertical; }
+.pdk-grid2,
+.pth-grid2 { display: grid; grid-template-columns: 1fr; gap: 0 16px; }
+.pdk-checks,
+.pth-checks { display: grid; grid-template-columns: 1fr; gap: 8px; }
+.pdk-check,
+.pth-check { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--form-line); border-radius: 8px; background: #fbfcfe; cursor: pointer; font-size: 14.5px; transition: border-color .15s, background .15s; }
+.pdk-check:hover,
+.pth-check:hover { border-color: var(--form-blue); }
+.pdk-check input[type="checkbox"],
+.pth-check input[type="checkbox"] { width: 18px; height: 18px; margin: 1px 0 0; flex: none; accent-color: var(--form-blue); cursor: pointer; }
+.pdk-check:has(input:checked),
+.pth-check:has(input:checked) { border-color: var(--form-blue); background: #f0f6ff; }
+.pdk-check-khac input[type="text"] { min-width: 0; flex: 1; margin-top: 0; border: 0; border-bottom: 1px dashed var(--form-line); background: transparent; font-family: inherit; font-size: 14.5px; }
+.pdk-hint,
+.pth-hint { margin: -6px 0 10px; color: var(--form-muted); font-size: 13px; font-style: italic; }
+.pdk-privacy,
+.pth-privacy { margin-top: 22px; padding-top: 12px; border-top: 1px dashed var(--form-line); color: var(--form-muted); font-size: 12.5px; font-style: italic; }
+.pdk-submit,
+.pth-submit { display: block; width: 100%; margin-top: 18px; padding: 14px 18px; border: 0; border-radius: 10px; background: linear-gradient(135deg, var(--form-blue) 0%, var(--form-blue-dark) 100%); color: #fff; cursor: pointer; font-family: inherit; font-size: 16.5px; font-weight: 700; transition: opacity .15s, transform .15s; }
+.pdk-submit:hover,
+.pth-submit:hover { opacity: .92; }
+.pdk-submit:active,
+.pth-submit:active { transform: scale(.99); }
+.pdk-submit:disabled,
+.pth-submit:disabled { opacity: .55; cursor: not-allowed; }
+.pdk-msg,
+.pth-msg { margin-top: 14px; padding: 12px 14px; border-radius: 8px; font-size: 14.5px; }
+.pdk-msg--err,
+.pth-msg--err { border: 1px solid #f5b5b8; background: #fdecec; color: #a11217; }
+.pdk-success,
+.pth-success { padding: 40px 10px 20px; text-align: center; }
+.pdk-success-icon,
+.pth-success-icon { width: 74px; height: 74px; margin: 0 auto 18px; border-radius: 50%; background: #e8f7ee; color: #14934a; font-size: 38px; line-height: 74px; }
+.pdk-success h2,
+.pth-success h2 { margin-bottom: 8px; font-size: 22px; }
+.pdk-success p,
+.pth-success p { color: var(--form-muted); font-size: 14.5px; }
+.pdk-success-home,
+.pth-success-home { margin-top: 14px; }
+.pdk-success a,
+.pth-success a { color: var(--form-blue); font-weight: 600; }
+.pdk-foot,
+.pth-foot { max-width: 760px; margin: 18px auto 0; color: var(--form-muted); font-size: 12.5px; text-align: center; }
+.pdk-hp,
+.pth-hp { position: absolute; top: -9999px; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+
+@media (min-width: 560px) {
+  .pdk-grid2,
+  .pth-grid2 { grid-template-columns: 1fr 1fr; }
+}
+
+@media (min-width: 640px) {
+  .pdk-sheet,
+  .pth-sheet { padding: 40px 48px 44px; }
+}

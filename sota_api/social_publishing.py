@@ -26,7 +26,14 @@ from starlette.concurrency import run_in_threadpool
 
 from ai_provider import public_ai_settings
 from social_activity_monitor import create_social_activity_monitor_router
+from social_providers.tiktok import clear_tiktok_client_token_cache
 from social_video_probe import probe_video_file, validate_video_for_platform
+from tiktok_media_reshape import (
+    TIKTOK_IMAGE_RESHAPE_MODES,
+    TIKTOK_VIDEO_RESHAPE_MODES,
+    reshape_image_for_tiktok,
+    reshape_video_for_tiktok,
+)
 from social_config_store import (
     get_public_social_provider_config,
     save_social_provider_config,
@@ -170,6 +177,7 @@ SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}\.[A-Za-z0-9]{2
 DATA_URI_RE = re.compile(r"(?i)\bdata:(?:image|video|audio|application)/[a-z0-9.+-]+;base64,")
 OAUTH_STATE_TTL_MINUTES = 10
 MAX_MEDIA_ITEMS_PER_POST = 10
+MAX_TIKTOK_PHOTO_ITEMS = 35
 MAX_IMAGE_PIXELS = 20_000_000
 
 
@@ -243,12 +251,14 @@ def validate_social_media_items(
     items: list[dict[str, Any]],
     *,
     safe_upload_path_fn: Callable[[str, Any], Path | None],
+    max_items: int = MAX_MEDIA_ITEMS_PER_POST,
 ) -> list[dict[str, Any]]:
-    if len(items) > MAX_MEDIA_ITEMS_PER_POST:
+    eff_max = max(1, int(max_items))
+    if len(items) > eff_max:
         raise SocialAPIError(
             status_code=422,
             code="too_many_media_items",
-            message=f"Mỗi bài đăng tối đa {MAX_MEDIA_ITEMS_PER_POST} tệp media.",
+            message=f"Mỗi bài đăng tối đa {eff_max} tệp media.",
             retryable=False,
         )
 
@@ -759,7 +769,7 @@ class SocialPostCreatePayload(BaseModel):
 
     title: str | None = Field(default=None, max_length=300)
     body_text: str = Field(..., min_length=1, max_length=20000)
-    media: list[dict[str, Any]] = Field(default_factory=list, max_length=MAX_MEDIA_ITEMS_PER_POST)
+    media: list[dict[str, Any]] = Field(default_factory=list, max_length=MAX_TIKTOK_PHOTO_ITEMS)
     state: str = Field(default="draft", max_length=32)
     scheduled_at: str | None = Field(default=None, max_length=64)
 
@@ -775,7 +785,7 @@ class SocialPostPatchPayload(BaseModel):
 
     title: str | None = Field(default=None, max_length=300)
     body_text: str | None = Field(default=None, min_length=1, max_length=20000)
-    media: list[dict[str, Any]] | None = Field(default=None, max_length=MAX_MEDIA_ITEMS_PER_POST)
+    media: list[dict[str, Any]] | None = Field(default=None, max_length=MAX_TIKTOK_PHOTO_ITEMS)
     state: str | None = Field(default=None, max_length=32)
     scheduled_at: str | None = Field(default=None, max_length=64)
 
@@ -900,6 +910,21 @@ class TargetSyncRequest(BaseModel):
         return data
 
 
+class TikTokReshapeMediaPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bucket: str = Field(..., min_length=1, max_length=32)
+    filename: str = Field(..., min_length=3, max_length=210)
+    media_kind: str = Field(..., min_length=3, max_length=16)
+    mode: str = Field(default="keep", min_length=2, max_length=32)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _scrub_credentials(cls, data: Any) -> Any:
+        _assert_no_forbidden_credentials(data)
+        return data
+
+
 class SocialProviderConfigSavePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -916,9 +941,16 @@ class SocialProviderConfigSavePayload(BaseModel):
     clear_meta_app_secret: bool = False
     meta_delete_api_approved: bool | None = None
 
+    tiktok_env_mode: str | None = Field(default=None, max_length=32)
     tiktok_client_key: str | None = Field(default=None, max_length=128)
     tiktok_client_secret: str | None = Field(default=None, max_length=2048)
     clear_tiktok_client_secret: bool = False
+    tiktok_prod_client_key: str | None = Field(default=None, max_length=128)
+    tiktok_prod_client_secret: str | None = Field(default=None, max_length=2048)
+    clear_tiktok_prod_client_secret: bool = False
+    tiktok_sandbox_client_key: str | None = Field(default=None, max_length=128)
+    tiktok_sandbox_client_secret: str | None = Field(default=None, max_length=2048)
+    clear_tiktok_sandbox_client_secret: bool = False
     tiktok_webhook_secret: str | None = Field(default=None, max_length=2048)
     clear_tiktok_webhook_secret: bool = False
     tiktok_oauth_scopes: str | None = Field(default=None, max_length=300)
@@ -1003,6 +1035,7 @@ def _validate_zalo_personal_payload(
     payload: dict[str, Any],
     *,
     safe_upload_path_fn: Callable[[str, Any], Path | None] | None = None,
+    inherited_media: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     _assert_no_forbidden_credentials(payload)
     _assert_no_arbitrary_target_ids(payload, platform="zalo_personal")
@@ -1055,7 +1088,48 @@ def _validate_zalo_personal_payload(
                 "Danh sách media riêng cho Zalo cá nhân không hợp lệ.",
                 platform="zalo_personal",
             )
-        cleaned["media"] = validate_social_media_items(raw_media_field, safe_upload_path_fn=safe_upload_path_fn)
+        allowed_raw_keys = {"bucket", "filename", "alt_text", "caption", "role"}
+        persisted_meta_keys = {
+            "media_id",
+            "path",
+            "media_kind",
+            "mime_type",
+            "size_bytes",
+            "sha256",
+            "width",
+            "height",
+            "duration_sec",
+            "video_codec",
+        }
+        normalized_inputs = [
+            {k: v for k, v in item.items() if k in allowed_raw_keys or k not in persisted_meta_keys}
+            if isinstance(item, dict)
+            else item
+            for item in raw_media_field
+        ]
+        validated_zp = validate_social_media_items(
+            normalized_inputs,
+            safe_upload_path_fn=safe_upload_path_fn,
+            max_items=MAX_MEDIA_ITEMS_PER_POST,
+        )
+        cleaned["media"] = [
+            {
+                "bucket": vm["bucket"],
+                "filename": vm["filename"],
+                "media_kind": vm["media_kind"],
+                **({"caption": vm["caption"]} if vm.get("caption") else {}),
+                **({"alt_text": vm["alt_text"]} if vm.get("alt_text") else {}),
+                **({"role": vm["role"]} if vm.get("role") == "video_cover" else {}),
+            }
+            for vm in validated_zp
+        ]
+    elif inherited_media is not None and len(inherited_media) > MAX_MEDIA_ITEMS_PER_POST:
+        raise SocialAPIError(
+            status_code=422,
+            code="invalid_media",
+            message=f"Kênh Zalo cá nhân chỉ hỗ trợ tối đa {MAX_MEDIA_ITEMS_PER_POST} tệp đính kèm mỗi bài.",
+            platform="zalo_personal",
+        )
     return cleaned
 
 
@@ -1498,6 +1572,7 @@ def create_social_publishing_router(
             is_public_https_url_fn=is_public_https_url,
             request_base_url=req_base,
         )
+        clear_tiktok_client_token_cache()
         admin_id = int(current_user["id"])
         admin_label = str(current_user.get("username") or f"admin:{admin_id}")
         with connection_factory() as conn:
@@ -2659,7 +2734,11 @@ def create_social_publishing_router(
         if payload.scheduled_at is not None and payload.scheduled_at.strip():
             scheduled_dt, scheduled_tz = parse_iso8601_to_utc(payload.scheduled_at, field_name="scheduled_at")
 
-        validated_media = validate_social_media_items(payload.media, safe_upload_path_fn=safe_upload_path_fn)
+        validated_media = validate_social_media_items(
+            payload.media,
+            safe_upload_path_fn=safe_upload_path_fn,
+            max_items=MAX_TIKTOK_PHOTO_ITEMS,
+        )
         media_json = json.dumps(validated_media, ensure_ascii=False, separators=(",", ":"))
 
         now = utc_now()
@@ -2836,7 +2915,30 @@ def create_social_publishing_router(
 
             new_media = _parse_json_list(post_row.get("media_json"))
             if "media" in fields_set:
-                new_media = validate_social_media_items(payload.media or [], safe_upload_path_fn=safe_upload_path_fn)
+                new_media = validate_social_media_items(
+                    payload.media or [],
+                    safe_upload_path_fn=safe_upload_path_fn,
+                    max_items=MAX_TIKTOK_PHOTO_ITEMS,
+                )
+                if len(new_media) > MAX_MEDIA_ITEMS_PER_POST:
+                    for t in existing_targets:
+                        if t["state"] == "deleted":
+                            continue
+                        t_plat = t["platform"]
+                        if t_plat in {"zalo_oa", "facebook_page", "zalo_personal"}:
+                            t_opts = t["platform_payload"] if isinstance(t.get("platform_payload"), dict) else {}
+                            t_override = t_opts.get("media") if "media" in t_opts else t_opts.get("selected_media")
+                            if not (isinstance(t_override, list) and len(t_override) <= MAX_MEDIA_ITEMS_PER_POST):
+                                raise SocialAPIError(
+                                    status_code=422,
+                                    code="invalid_media",
+                                    message=(
+                                        f"Không thể cập nhật bài viết lên {len(new_media)} tệp media vì kênh "
+                                        f"'{t_plat}' chỉ hỗ trợ tối đa {MAX_MEDIA_ITEMS_PER_POST} tệp đính kèm mỗi bài "
+                                        f"(hãy chọn danh sách media riêng <= {MAX_MEDIA_ITEMS_PER_POST} tệp cho kênh này trước)."
+                                    ),
+                                    platform=t_plat,
+                                )
                 updates["media_json"] = json.dumps(new_media, ensure_ascii=False, separators=(",", ":"))
 
             if "state" in fields_set and payload.state is not None:
@@ -2866,42 +2968,69 @@ def create_social_publishing_router(
 
             # Reordering or changing the post's media updates the intended OA cover and
             # clears stale per-target media/cover overrides on non-published targets so
-            # post.media remains the single source of truth for drafts & scheduled posts.
+            # post.media remains the single source of truth for drafts & scheduled posts
+            # (preserving explicit <= 10-item overrides on 10-item platforms when post.media > 10).
+            pending_target_payload_updates: list[tuple[str, int]] = []
             if "media" in fields_set and new_media != _parse_json_list(post_row.get("media_json")):
-                target_table = table_name_fn("social_post_targets")
                 for t in existing_targets:
-                    if t["state"] in {"published", "publishing", "queued_in_inbox", "delete_queued"}:
+                    if t["state"] in {"published", "publishing", "queued_in_inbox", "delete_queued", "deleted"}:
                         continue
                     options = dict(t["platform_payload"])
+                    preserve_small_override = (
+                        len(new_media) > MAX_MEDIA_ITEMS_PER_POST
+                        and t["platform"] in {"zalo_oa", "facebook_page", "zalo_personal"}
+                        and isinstance(options.get("media"), list)
+                        and len(options["media"]) <= MAX_MEDIA_ITEMS_PER_POST
+                    )
                     changed_opts = False
-                    if t["platform"] == "zalo_oa":
+                    if t["platform"] == "zalo_oa" and not preserve_small_override:
                         if options.pop("cover_photo_url", None) is not None:
                             changed_opts = True
                         if options.pop("image_captions", None) is not None:
                             changed_opts = True
-                    if options.pop("media", None) is not None:
+                    if not preserve_small_override and options.pop("media", None) is not None:
                         changed_opts = True
                     if not changed_opts:
                         continue
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            f"UPDATE `{target_table}` SET platform_payload_json=%s WHERE id=%s",
-                            (json.dumps(options, ensure_ascii=False, separators=(",", ":")), t["id"]),
-                        )
+                    pending_target_payload_updates.append(
+                        (json.dumps(options, ensure_ascii=False, separators=(",", ":")), t["id"])
+                    )
                     t["platform_payload"] = options
 
-            # Ensure updated media/title remain compatible with existing OAuth targets.
+            # Ensure updated media/title remain compatible with all active targets before mutating DB.
             for t in existing_targets:
+                if t["state"] == "deleted":
+                    continue
                 plat = t["platform"]
+                eff_t_media = (
+                    t["platform_payload"]["media"]
+                    if isinstance(t["platform_payload"].get("media"), list)
+                    else new_media
+                )
                 if plat in OAUTH_PLATFORMS:
                     provider = get_social_provider(plat)
                     provider.validate_target_payload(
                         t["platform_payload"],
                         post_title=new_title,
                         post_body=new_body,
-                        media=new_media,
+                        media=eff_t_media,
                         account=None,
                     )
+                elif plat == "zalo_personal":
+                    _validate_zalo_personal_payload(
+                        t["platform_payload"],
+                        safe_upload_path_fn=safe_upload_path_fn,
+                        inherited_media=new_media,
+                    )
+
+            if pending_target_payload_updates:
+                target_table = table_name_fn("social_post_targets")
+                with conn.cursor() as cur:
+                    for opt_json, tid_val in pending_target_payload_updates:
+                        cur.execute(
+                            f"UPDATE `{target_table}` SET platform_payload_json=%s WHERE id=%s",
+                            (opt_json, tid_val),
+                        )
 
             # Any target remaining in `queued` state MUST stay publish-ready after this post patch!
             if any(t["state"] == "queued" and t["platform"] in OAUTH_PLATFORMS for t in existing_targets):
@@ -2978,46 +3107,12 @@ def create_social_publishing_router(
             remote_published = [
                 t for t in targets if t["state"] == "published" and t["platform"] != "zalo_personal"
             ]
-            if remote_published:
-                if not force_local:
-                    raise SocialAPIError(
-                        status_code=409,
-                        code="post_has_published_targets",
-                        message="Bài viết có kênh đích đã đăng qua API; hãy xóa theo từng kênh đích (hoặc truyền force_local=true nếu kênh chỉ hỗ trợ xóa thủ công và đã được gỡ ngoài nền tảng).",
-                    )
-                # Even with force_local=true, if an active connected account supports API delete, require deleting via API first.
-                with conn.cursor() as cur:
-                    for t in remote_published:
-                        acc_id = int(t.get("social_account_id") or 0)
-                        if acc_id <= 0:
-                            continue
-                        cur.execute(f"SELECT * FROM `{t_accounts}` WHERE id=%s LIMIT 1", (acc_id,))
-                        acc_row = cur.fetchone()
-                        if (
-                            acc_row
-                            and int(acc_row.get("is_active") or 0)
-                            and str(acc_row.get("status")) == "connected"
-                            and acc_row.get("access_token_ciphertext")
-                        ):
-                            acc_obj = SocialAccount(
-                                id=acc_id,
-                                platform=str(t["platform"]),
-                                external_account_id=str(acc_row["external_account_id"]),
-                                display_name=str(acc_row.get("display_name") or ""),
-                                status=str(acc_row.get("status") or "connected"),
-                                granted_scopes=tuple(
-                                    str(s) for s in _parse_json_list(acc_row.get("granted_scopes")) if str(s).strip()
-                                ),
-                                capabilities=_parse_json_dict(acc_row.get("capabilities_json")),
-                            )
-                            caps = get_social_provider(str(t["platform"])).capabilities(acc_obj)
-                            if caps.can_delete_post and caps.delete_mode == "api":
-                                raise SocialAPIError(
-                                    status_code=409,
-                                    code="api_delete_available",
-                                    message=f"Kênh '{t['platform']}' (target #{t['id']}) hỗ trợ xóa qua API; hãy gọi POST /api/admin/social/targets/{t['id']}/delete trước.",
-                                    platform=str(t["platform"]),
-                                )
+            if remote_published and not force_local:
+                raise SocialAPIError(
+                    status_code=409,
+                    code="post_has_published_targets",
+                    message="Bài viết có kênh đích đã đăng qua API; hãy xóa theo từng kênh đích (hoặc truyền force_local=true nếu bài đã được gỡ ngoài nền tảng).",
+                )
 
             now = utc_now()
             target_ids = [int(t["id"]) for t in targets]
@@ -3118,6 +3213,7 @@ def create_social_publishing_router(
                 cleaned_payload = _validate_zalo_personal_payload(
                     payload.platform_payload,
                     safe_upload_path_fn=safe_upload_path_fn,
+                    inherited_media=post_media,
                 )
             else:
                 if payload.social_account_id is None:
@@ -3189,6 +3285,7 @@ def create_social_publishing_router(
                             if isinstance(m, dict) and m.get("bucket") and m.get("filename")
                         ],
                         safe_upload_path_fn=safe_upload_path_fn,
+                        max_items=35 if clean_plat == "tiktok" else MAX_MEDIA_ITEMS_PER_POST,
                     )
                     candidate_create_payload["media"] = [
                         {
@@ -3309,6 +3406,7 @@ def create_social_publishing_router(
                 cleaned_payload = _validate_zalo_personal_payload(
                     payload.platform_payload,
                     safe_upload_path_fn=safe_upload_path_fn,
+                    inherited_media=_parse_json_list(post_row.get("media_json")),
                 )
                 next_state = "manual_share_required"
                 next_social_account_id = 0
@@ -3374,6 +3472,7 @@ def create_social_publishing_router(
                             if isinstance(m, dict) and m.get("bucket") and m.get("filename")
                         ],
                         safe_upload_path_fn=safe_upload_path_fn,
+                        max_items=35 if plat == "tiktok" else MAX_MEDIA_ITEMS_PER_POST,
                     )
                     candidate_patch_payload["media"] = [
                         {
@@ -3550,11 +3649,17 @@ def create_social_publishing_router(
                 if isinstance(m, dict) and m.get("bucket") and m.get("filename")
             ],
             safe_upload_path_fn=safe_upload_path_fn,
+            max_items=35 if plat == "tiktok" else MAX_MEDIA_ITEMS_PER_POST,
         )
 
-        # F2 rule: Videos stream directly from local disk to Zalo OA / Facebook APIs without R2!
-        requires_public_media_url = bool(verified_media) and (
+        # F2 & M1.1 rule: Videos stream directly from local disk to Zalo OA / Facebook / TikTok APIs without R2!
+        tiktok_needs_public_photo_url = (
             plat == "tiktok"
+            and not target_opts.get("media_urls")
+            and any(m.get("media_kind") == "image" and m.get("role") != "video_cover" for m in verified_media)
+        )
+        requires_public_media_url = bool(verified_media) and (
+            tiktok_needs_public_photo_url
             or (plat == "zalo_oa" and any(m.get("media_kind") == "image" for m in verified_media))
             or (plat == "facebook_page" and any(m.get("media_kind") == "image" and m.get("role") != "video_cover" for m in verified_media))
         )
@@ -3698,26 +3803,35 @@ def create_social_publishing_router(
                     "TikTok bắt buộc đính kèm video hoặc hình ảnh hợp lệ để xuất bản.",
                     platform="tiktok",
                 )
-            verified_prefixes = get_verified_tiktok_prefixes()
-            if not verified_prefixes:
-                raise SocialAPIError(
-                    409,
-                    "tiktok_unverified_media_domain",
-                    "Chưa cấu hình TIKTOK_VERIFIED_MEDIA_PREFIXES HTTPS đã xác minh cho TikTok.",
-                    platform="tiktok",
-                )
-            for m in verified_media:
-                ext = Path(str(m["filename"])).suffix.lower()
-                chk_bucket = "social" if (m.get("media_kind") == "image" and ext == ".png") else str(m["bucket"])
-                chk_name = "tt_converted.jpg" if (m.get("media_kind") == "image" and ext == ".png") else str(m["filename"])
-                sample_url = build_public_media_url(chk_bucket, chk_name, platform="tiktok")
-                if not any(sample_url.startswith(pref) for pref in verified_prefixes):
+            is_video_post = any(m.get("media_kind") == "video" for m in verified_media)
+            photo_media_items = [
+                m
+                for m in verified_media
+                if m.get("media_kind") == "image" and m.get("role") != "video_cover"
+            ]
+            if not is_video_post and (photo_media_items or target_opts.get("media_urls")):
+                verified_prefixes = get_verified_tiktok_prefixes()
+                if not verified_prefixes:
                     raise SocialAPIError(
                         409,
                         "tiktok_unverified_media_domain",
-                        "SOCIAL_MEDIA_PUBLIC_BASE_URL không thuộc domain/prefix đã xác minh trong TIKTOK_VERIFIED_MEDIA_PREFIXES.",
+                        "Chưa cấu hình TIKTOK_VERIFIED_MEDIA_PREFIXES HTTPS đã xác minh cho ảnh TikTok PHOTO.",
                         platform="tiktok",
                     )
+                req_img_reshape = str(target_opts.get("reshape_image_mode") or "keep").strip()
+                for m in photo_media_items:
+                    ext = Path(str(m["filename"])).suffix.lower()
+                    will_write_social_jpg = ext == ".png" or req_img_reshape != "keep"
+                    chk_bucket = "social" if will_write_social_jpg else str(m["bucket"])
+                    chk_name = "ttimg_converted.jpg" if will_write_social_jpg else str(m["filename"])
+                    sample_url = build_public_media_url(chk_bucket, chk_name, platform="tiktok")
+                    if not any(sample_url.startswith(pref) for pref in verified_prefixes):
+                        raise SocialAPIError(
+                            409,
+                            "tiktok_unverified_media_domain",
+                            "SOCIAL_MEDIA_PUBLIC_BASE_URL không thuộc domain/prefix đã xác minh trong TIKTOK_VERIFIED_MEDIA_PREFIXES.",
+                            platform="tiktok",
+                        )
 
         return acc_obj
 
@@ -4294,18 +4408,22 @@ def create_social_publishing_router(
             "draft": ("draft",),
             "failed": ("failed",),
             "deleted": ("delete_queued", "deleted"),
+            "remote_deleted": ("deleted",),
         }
         if state_group is not None and state_group.strip():
             clean_group = state_group.strip().lower()
             if clean_group not in state_group_map:
                 raise SocialAPIError(422, "invalid_state_group", "Tham số lọc state_group không hợp lệ.")
-            group_states = state_group_map[clean_group]
-            ph = ",".join(["%s"] * len(group_states))
-            clauses.append(f"t.`state` IN ({ph})")
-            params.extend(group_states)
+            if clean_group == "remote_deleted":
+                clauses.append("t.`state`='deleted' AND t.`last_error_code`='remote_post_deleted'")
+            else:
+                group_states = state_group_map[clean_group]
+                ph = ",".join(["%s"] * len(group_states))
+                clauses.append(f"t.`state` IN ({ph})")
+                params.extend(group_states)
         elif not (state and state.strip()):
             # F3 requirement: Exclude soft-deleted targets from the default active list while preserving
-            # full history under the "deleted" filter!
+            # full history under the "deleted" / "remote_deleted" filters!
             clauses.append("t.`state` != 'deleted'")
 
         if q is not None and q.strip():
@@ -4344,6 +4462,7 @@ def create_social_publishing_router(
             "draft": 0,
             "failed": 0,
             "deleted": 0,
+            "remote_deleted": 0,
             "by_platform": {p: 0 for p in ALL_SOCIAL_PLATFORMS},
         }
 
@@ -4388,15 +4507,18 @@ def create_social_publishing_router(
                         }
 
             cur.execute(
-                f"SELECT t.platform, t.state, COUNT(*) AS cnt "
+                f"SELECT t.platform, t.state, "
+                f"CASE WHEN t.state='deleted' AND t.last_error_code='remote_post_deleted' THEN 1 ELSE 0 END AS is_remote_deleted, "
+                f"COUNT(*) AS cnt "
                 f"FROM `{t_targets}` t "
                 f"INNER JOIN `{t_posts}` p ON p.id = t.post_id "
                 f"WHERE p.`deleted_at` IS NULL "
-                f"GROUP BY t.platform, t.state"
+                f"GROUP BY t.platform, t.state, is_remote_deleted"
             )
             for srow in cur.fetchall():
                 plat_k = str(srow.get("platform") or "")
                 st_k = str(srow.get("state") or "")
+                is_rem_del = int(srow.get("is_remote_deleted") or 0) == 1
                 cnt = int(srow.get("cnt") or 0)
                 if st_k != "deleted":
                     summary_counts["total"] += cnt
@@ -4412,6 +4534,8 @@ def create_social_publishing_router(
                     summary_counts["failed"] += cnt
                 elif st_k in {"delete_queued", "deleted"}:
                     summary_counts["deleted"] += cnt
+                    if is_rem_del:
+                        summary_counts["remote_deleted"] += cnt
 
         has_more = len(rows) > limit
         next_cursor = (
@@ -4688,7 +4812,43 @@ def create_social_publishing_router(
                     platform="zalo_personal",
                 )
 
+            if curr_state == "deleted":
+                return JSONResponse(
+                    status_code=200,
+                    headers={"Cache-Control": "no-store"},
+                    content={
+                        "job_id": 0,
+                        "target_id": target_id,
+                        "post_id": post_id,
+                        "state": "deleted",
+                        "already_deleted": True,
+                        "idempotent_replay": True,
+                    },
+                )
+
+            has_explicit_idem = bool(payload.idempotency_key and payload.idempotency_key.strip())
             default_idem = f"delete:target:{target_id}:ext:{ext_post_id or 'none'}"
+            if not has_explicit_idem:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        f"SELECT * FROM `{t_jobs}` WHERE target_id=%s AND job_type='delete' ORDER BY id DESC LIMIT 1",
+                        (target_id,),
+                    )
+                    latest_del_job = cur.fetchone()
+                if latest_del_job:
+                    latest_st = str(latest_del_job.get("state") or "")
+                    if latest_st in {"queued", "running"}:
+                        return {
+                            "job_id": int(latest_del_job["id"]),
+                            "target_id": target_id,
+                            "post_id": post_id,
+                            "state": latest_st,
+                            "idempotency_key": str(latest_del_job["idempotency_key"]),
+                            "idempotent_replay": True,
+                        }
+                    if latest_st in {"failed", "cancelled", "succeeded"}:
+                        default_idem = f"{default_idem}:r{int(latest_del_job['id']) + 1}"
+
             idem_key = _normalize_idempotency_key(payload.idempotency_key, default_key=default_idem)
 
             with conn.cursor() as cur:
@@ -4835,6 +4995,124 @@ def create_social_publishing_router(
             "state": str(job_row["state"]),
             "idempotency_key": idem_key,
             "idempotent_replay": is_replay,
+        }
+
+    @router.delete("/api/admin/social/targets/{target_id}")
+    def purge_local_social_target(
+        target_id: int,
+        force_local: bool = Query(False),
+        current_user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        admin_id = int(current_user["id"])
+        admin_label = str(current_user.get("username") or f"admin:{admin_id}")
+        t_posts = table_name_fn("social_posts")
+        t_targets = table_name_fn("social_post_targets")
+        t_jobs = table_name_fn("social_jobs")
+        t_packages = table_name_fn("social_share_packages")
+
+        with connection_factory() as conn:
+            with conn.cursor() as cur:
+                cur.execute(f"SELECT * FROM `{t_targets}` WHERE id=%s LIMIT 1", (target_id,))
+                target_row = cur.fetchone()
+            if not target_row:
+                raise SocialAPIError(404, "target_not_found", "Không tìm thấy bản ghi kênh đích cần xóa.")
+
+            plat = str(target_row.get("platform") or "")
+            post_id = int(target_row["post_id"])
+            curr_state = str(target_row.get("state") or "")
+
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"SELECT id FROM `{t_jobs}` WHERE target_id=%s AND state='running' LIMIT 1",
+                    (target_id,),
+                )
+                running_job = cur.fetchone()
+            if curr_state in {"publishing", "delete_queued"} or running_job:
+                raise SocialAPIError(
+                    status_code=409,
+                    code="target_has_inflight_job",
+                    message="Kênh đích đang có tác vụ đang xử lý; vui lòng chờ hoàn tất trước khi xóa.",
+                    platform=plat,
+                )
+
+            if curr_state == "published" and plat != "zalo_personal" and not force_local:
+                raise SocialAPIError(
+                    status_code=409,
+                    code="target_still_published",
+                    message="Kênh đích đang ở trạng thái đã đăng; hãy gỡ bài qua API hoặc đồng bộ xác nhận bài đã xóa trước khi dọn bản ghi.",
+                    platform=plat,
+                )
+
+            now = utc_now()
+
+            def _purge_target_tx() -> tuple[bool, int]:
+                lock_social_post_hierarchy_root(conn, table_name_fn=table_name_fn, post_id=post_id)
+                with conn.cursor() as cur:
+                    cur.execute(
+                        f"UPDATE `{t_jobs}` SET `state`='cancelled', `updated_at`=%s "
+                        "WHERE `target_id`=%s AND `state`='queued'",
+                        (now, target_id),
+                    )
+                    cancelled_cnt = int(cur.rowcount or 0)
+                    cur.execute(
+                        f"UPDATE `{t_packages}` SET `revoked_at`=%s WHERE `target_id`=%s AND `revoked_at` IS NULL",
+                        (now, target_id),
+                    )
+                    cur.execute(f"DELETE FROM `{t_targets}` WHERE id=%s", (target_id,))
+
+                    cur.execute(
+                        f"SELECT COUNT(*) AS cnt FROM `{t_targets}` WHERE post_id=%s",
+                        (post_id,),
+                    )
+                    rem_row = cur.fetchone() or {}
+                    remaining_targets = int(rem_row.get("cnt") or 0)
+                    post_soft_deleted = False
+
+                    if remaining_targets == 0:
+                        cur.execute(
+                            f"UPDATE `{t_packages}` SET `revoked_at`=%s WHERE `post_id`=%s AND `revoked_at` IS NULL",
+                            (now, post_id),
+                        )
+                        cur.execute(
+                            f"UPDATE `{t_posts}` SET `deleted_at`=%s, `state`='cancelled', "
+                            "`updated_by_admin_id`=%s, `updated_at`=%s WHERE id=%s AND deleted_at IS NULL",
+                            (now, admin_id, now, post_id),
+                        )
+                        post_soft_deleted = True
+                    else:
+                        reconcile_social_post_state(conn, table_name_fn=table_name_fn, post_id=post_id, now=now)
+
+                    write_social_audit_log(
+                        conn,
+                        table_name_fn=table_name_fn,
+                        actor_admin_id=admin_id,
+                        actor_label=admin_label,
+                        action="target_purged_locally",
+                        object_type="social_post_target",
+                        object_id=target_id,
+                        platform=plat,
+                        result_code="purged",
+                        details={
+                            "post_id": post_id,
+                            "previous_state": curr_state,
+                            "force_local": force_local,
+                            "cancelled_jobs": cancelled_cnt,
+                            "post_soft_deleted": post_soft_deleted,
+                        },
+                    )
+                conn.commit()
+                return post_soft_deleted, cancelled_cnt
+
+            post_deleted, cancelled_jobs = run_db_tx_with_deadlock_retry(
+                _purge_target_tx, max_attempts=3, conn=conn
+            )
+
+        return {
+            "deleted": True,
+            "target_id": target_id,
+            "post_id": post_id,
+            "post_deleted": post_deleted,
+            "cancelled_jobs": cancelled_jobs,
         }
 
     def _execute_account_provider_call(
@@ -5447,6 +5725,7 @@ def create_social_publishing_router(
                     if isinstance(m, dict) and m.get("bucket") and m.get("filename")
                 ],
                 safe_upload_path_fn=safe_upload_path_fn,
+                max_items=35 if plat == "tiktok" else MAX_MEDIA_ITEMS_PER_POST,
             )
             candidate_payload_for_provider = dict(raw_candidate_payload)
             if plat == "zalo_oa":
@@ -6298,6 +6577,180 @@ def create_social_publishing_router(
             "effective_privacy_level_options": effective_priv_opts,
             **cinfo,
         }
+
+    @router.post("/api/admin/social/tiktok/reshape-media")
+    async def reshape_tiktok_media_route(
+        payload: TikTokReshapeMediaPayload,
+        _: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        clean_bucket = payload.bucket.strip()
+        clean_filename = payload.filename.strip()
+        clean_kind = payload.media_kind.strip().lower()
+        clean_mode = payload.mode.strip()
+
+        if clean_bucket not in SOCIAL_ALLOWED_MEDIA_BUCKETS:
+            raise SocialAPIError(
+                status_code=422,
+                code="disallowed_media_bucket",
+                message=f"Kho media '{redact_sensitive_text(clean_bucket, 30)}' không được phép dùng cho bài đăng mạng xã hội.",
+                retryable=False,
+                platform="tiktok",
+            )
+        if not clean_filename or clean_filename.startswith("data:") or not SAFE_FILENAME_RE.fullmatch(clean_filename):
+            raise SocialAPIError(
+                status_code=422,
+                code="invalid_media_filename",
+                message="Tên tệp media không hợp lệ.",
+                retryable=False,
+                platform="tiktok",
+            )
+        if clean_kind not in {"image", "video"}:
+            raise SocialAPIError(
+                status_code=422,
+                code="invalid_media_kind",
+                message="Trường media_kind chỉ hỗ trợ 'image' hoặc 'video'.",
+                retryable=False,
+                platform="tiktok",
+            )
+        suffix = Path(clean_filename).suffix.lower()
+        type_entry = SOCIAL_MEDIA_TYPES.get(suffix)
+        if type_entry is None or type_entry[1] != clean_kind:
+            raise SocialAPIError(
+                status_code=422,
+                code="media_kind_mismatch",
+                message="Định dạng tệp không khớp với media_kind đã chọn.",
+                retryable=False,
+                platform="tiktok",
+            )
+        if clean_kind == "image" and clean_mode not in TIKTOK_IMAGE_RESHAPE_MODES:
+            raise SocialAPIError(
+                status_code=422,
+                code="invalid_reshape_image_mode",
+                message="Chế độ chuẩn hóa ảnh TikTok không hợp lệ.",
+                retryable=False,
+                platform="tiktok",
+            )
+        if clean_kind == "video" and clean_mode not in TIKTOK_VIDEO_RESHAPE_MODES:
+            raise SocialAPIError(
+                status_code=422,
+                code="invalid_reshape_video_mode",
+                message="Chế độ chuẩn hóa video TikTok không hợp lệ.",
+                retryable=False,
+                platform="tiktok",
+            )
+
+        resolved_path = safe_upload_path_fn(clean_bucket, clean_filename)
+        if resolved_path is None:
+            raise SocialAPIError(
+                status_code=404,
+                code="media_file_not_found",
+                message=f"Không tìm thấy tệp media upload/{clean_bucket}/{clean_filename}.",
+                retryable=False,
+                platform="tiktok",
+            )
+
+        eff_upload_root = (upload_root_fn or _default_upload_root)()
+
+        def _do_reshape_sync() -> dict[str, Any]:
+            lstat_regular_file(resolved_path, not_found_detail="Không tìm thấy tệp media")
+            with resolved_path.open("rb") as fp:
+                header_bytes = fp.read(4096)
+            _verify_media_magic(suffix, header_bytes)
+
+            if clean_kind == "image":
+                res = reshape_image_for_tiktok(
+                    resolved_path,
+                    upload_root=eff_upload_root,
+                    bucket=clean_bucket,
+                    filename=clean_filename,
+                    mode=clean_mode,
+                )
+            else:
+                res = reshape_video_for_tiktok(
+                    resolved_path,
+                    upload_root=eff_upload_root,
+                    bucket=clean_bucket,
+                    filename=clean_filename,
+                    mode=clean_mode,
+                )
+            return {
+                "bucket": res.bucket,
+                "filename": res.filename,
+                "media_kind": res.media_kind,
+                "mime_type": res.mime_type,
+                "size_bytes": res.size_bytes,
+                "width": res.width,
+                "height": res.height,
+                "duration_sec": round(res.duration_sec, 2) if res.duration_sec is not None else None,
+                "reshaped": res.reshaped,
+            }
+
+        return await run_in_threadpool(_do_reshape_sync)
+
+    @router.get("/api/admin/social/tiktok/commercial-music")
+    async def list_tiktok_commercial_music_route(
+        region_code: str = Query(default="VN", min_length=2, max_length=8),
+        time_window: int = Query(default=7, ge=1, le=90),
+        limit: int = Query(default=20, ge=1, le=100),
+        genre: str = Query(default="ALL", max_length=40),
+        _: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        def _fetch_cml_sync() -> dict[str, Any]:
+            prov = get_social_provider("tiktok")
+            if hasattr(prov, "list_commercial_music"):
+                try:
+                    return getattr(prov, "list_commercial_music")(
+                        region_code=region_code,
+                        time_window=time_window,
+                        limit=limit,
+                        genre=genre,
+                    )
+                except TypeError:
+                    return getattr(prov, "list_commercial_music")(
+                        region_code=region_code,
+                        time_window=time_window,
+                        limit=limit,
+                    )
+            real_tt = get_real_social_provider("tiktok")
+            return getattr(real_tt, "list_commercial_music")(
+                region_code=region_code,
+                time_window=time_window,
+                limit=limit,
+                genre=genre,
+            )
+
+        return await run_in_threadpool(_fetch_cml_sync)
+
+    @router.get("/api/admin/social/link-preview")
+    async def get_social_link_preview_route(
+        url: str = Query(..., min_length=4, max_length=2048),
+        _: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        from social_link_preview import fetch_social_link_preview
+
+        return await run_in_threadpool(
+            lambda: fetch_social_link_preview(
+                url,
+                connection_factory=connection_factory,
+                table_name_fn=table_name_fn,
+            )
+        )
+
+    @router.get("/api/admin/social/link-preview/image")
+    async def get_social_link_preview_image_route(
+        url: str = Query(..., min_length=8, max_length=2048),
+        _: dict[str, Any] = Depends(get_current_user),
+    ) -> Response:
+        from social_link_preview import fetch_social_link_preview_image
+
+        img_bytes, mime_type = await run_in_threadpool(
+            lambda: fetch_social_link_preview_image(url)
+        )
+        return Response(
+            content=img_bytes,
+            media_type=mime_type,
+            headers={"Cache-Control": "private, max-age=600"},
+        )
 
     @router.post("/api/social/webhooks/tiktok")
     async def handle_tiktok_publish_webhook(request: Request) -> dict[str, Any]:

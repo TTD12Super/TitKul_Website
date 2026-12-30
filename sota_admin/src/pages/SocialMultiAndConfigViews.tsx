@@ -22,7 +22,13 @@ import {
   invalidateSocialDraftCachesForPost,
   ZALO_OA_SUMMARY_REQUIRED_MSG,
 } from "../lib/socialSummary";
-import type { SocialAccount, SocialMediaRef, SocialPost, SocialTarget } from "../lib/types";
+import type {
+  SocialAccount,
+  SocialCapability,
+  SocialMediaRef,
+  SocialPost,
+  SocialTarget,
+} from "../lib/types";
 import { useApp } from "../context/AppContext";
 import { AuthenticatedImage, Badge, Modal, Switch } from "../components/UiKit";
 import { CloudflareLogo, PlatformBrandLogo } from "../components/SocialBrandIcons";
@@ -305,6 +311,16 @@ export function SocialMultiPostView({
   const [zaloOaStatus, setZaloOaStatus] = useState<"show" | "hide">("show");
   const [fbPublished, setFbPublished] = useState<boolean>(true);
   const [tiktokMode, setTiktokMode] = useState<"MEDIA_UPLOAD" | "DIRECT_POST">("MEDIA_UPLOAD");
+  const [tiktokPrivacy, setTiktokPrivacy] = useState<string>("");
+  const [tiktokCap, setTiktokCap] = useState<SocialCapability | null>(null);
+
+  useEffect(() => {
+    apiFetch<{ platforms?: Record<string, SocialCapability> }>(
+      "/api/admin/social/capabilities"
+    )
+      .then((res) => setTiktokCap(res.platforms?.tiktok || null))
+      .catch(() => setTiktokCap(null));
+  }, []);
 
   useEffect(() => {
     const next: Record<string, number> = {};
@@ -417,6 +433,10 @@ export function SocialMultiPostView({
           ? "DIRECT_POST"
           : "MEDIA_UPLOAD"
       ) as "MEDIA_UPLOAD" | "DIRECT_POST",
+      tiktokPrivacy:
+        typeof ttTarget?.platform_payload?.privacy_level === "string"
+          ? ttTarget.platform_payload.privacy_level
+          : "",
       checked: snapChecked,
       ...(() => {
         const split = splitMediaToImagesAndVideo(p.media || []);
@@ -440,6 +460,7 @@ export function SocialMultiPostView({
       setZaloOaStatus(snap.zaloOaStatus);
       setFbPublished(snap.fbPublished);
       setTiktokMode(snap.tiktokMode);
+      setTiktokPrivacy(snap.tiktokPrivacy);
       setAttachmentMode(snap.attachmentMode);
       setMediaItems(snap.mediaItems);
       videoEditor.resetVideo(snap.videoItem);
@@ -480,6 +501,9 @@ export function SocialMultiPostView({
       setFbPublished(parsed.fbPublished !== false);
       setTiktokMode(
         parsed.tiktokMode === "DIRECT_POST" ? "DIRECT_POST" : "MEDIA_UPLOAD"
+      );
+      setTiktokPrivacy(
+        typeof parsed.tiktokPrivacy === "string" ? parsed.tiktokPrivacy : ""
       );
       if (parsed.checked && typeof parsed.checked === "object") {
         setChecked((prev) => ({
@@ -589,6 +613,7 @@ export function SocialMultiPostView({
         zaloOaStatus,
         fbPublished,
         tiktokMode,
+        tiktokPrivacy,
         checked,
         attachmentMode,
         mediaItems,
@@ -614,6 +639,7 @@ export function SocialMultiPostView({
           zaloOaStatus,
           fbPublished,
           tiktokMode,
+          tiktokPrivacy,
           checked,
           attachmentMode,
           mediaItems,
@@ -634,6 +660,7 @@ export function SocialMultiPostView({
     zaloOaStatus,
     fbPublished,
     tiktokMode,
+    tiktokPrivacy,
     checked,
     attachmentMode,
     mediaItems,
@@ -666,6 +693,7 @@ export function SocialMultiPostView({
     setFbLink("");
     setZaloOaStatus("show");
     setFbPublished(true);
+    setTiktokPrivacy("");
     setAttachmentMode("images");
     setMediaItems([]);
     videoEditor.resetVideo(null);
@@ -842,11 +870,22 @@ export function SocialMultiPostView({
         ...(fbLink.trim() ? { link: fbLink.trim() } : {}),
       };
     } else if (plat === "tiktok") {
+      const isVid = attachmentMode === "video" && Boolean(videoEditor.video);
       payload = {
         post_mode: tiktokMode,
-        caption: cleanBody.slice(0, 2200),
-        ...(title.trim() ? { title: title.trim().slice(0, 90) } : {}),
-        ...(tiktokMode === "DIRECT_POST" ? { privacy_level: "SELF_ONLY" } : {}),
+        ...(isVid
+          ? { media_type: "VIDEO", caption: cleanBody.slice(0, 2200) }
+          : {
+              ...(mediaItems.some((m) => m.media_kind === "image")
+                ? { media_type: "PHOTO" }
+                : {}),
+              ...(title.trim() ? { title: title.trim().slice(0, 90) } : {}),
+              description: cleanBody.slice(0, 4000),
+              caption: cleanBody.slice(0, 2200),
+            }),
+        ...(tiktokMode === "DIRECT_POST" && tiktokPrivacy
+          ? { privacy_level: tiktokPrivacy }
+          : {}),
       };
     }
 
@@ -961,6 +1000,12 @@ export function SocialMultiPostView({
     }
     if (checked.tiktok && !isVideoMode && readyImageCount === 0) {
       toast.error("Kênh TikTok bắt buộc đính kèm Video hoặc Hình ảnh. Hãy thêm media hoặc bỏ tích TikTok.");
+      return;
+    }
+    if (checked.tiktok && tiktokMode === "DIRECT_POST" && !tiktokPrivacy) {
+      toast.error(
+        "Vui lòng tự chọn Quyền riêng tư cho kênh TikTok trước khi đăng trực tiếp (hoặc chuyển sang Gửi nháp vào TikTok Inbox)."
+      );
       return;
     }
     submitLockRef.current = true;
@@ -1082,6 +1127,12 @@ export function SocialMultiPostView({
     }
     if (checked.tiktok && !isVideoMode && readyImageCount === 0) {
       toast.error("Kênh TikTok bắt buộc đính kèm Video hoặc Hình ảnh. Hãy thêm media hoặc bỏ tích TikTok.");
+      return;
+    }
+    if (checked.tiktok && tiktokMode === "DIRECT_POST" && !tiktokPrivacy) {
+      toast.error(
+        "Vui lòng tự chọn Quyền riêng tư cho kênh TikTok trước khi hẹn giờ đăng trực tiếp (hoặc chuyển sang Gửi nháp vào TikTok Inbox)."
+      );
       return;
     }
     submitLockRef.current = true;
@@ -1601,21 +1652,70 @@ export function SocialMultiPostView({
                 </>
               )}
               {checked.tiktok && (
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Chế độ TikTok
-                  </label>
-                  <select
-                    value={tiktokMode}
-                    onChange={(e) =>
-                      setTiktokMode(e.target.value as "MEDIA_UPLOAD" | "DIRECT_POST")
-                    }
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold"
-                  >
-                    <option value="MEDIA_UPLOAD">Gửi nháp vào TikTok Inbox</option>
-                    <option value="DIRECT_POST">Đăng trực tiếp (Riêng tư SELF_ONLY)</option>
-                  </select>
-                </div>
+                <>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Chế độ TikTok
+                    </label>
+                    <select
+                      value={tiktokMode}
+                      onChange={(e) =>
+                        setTiktokMode(e.target.value as "MEDIA_UPLOAD" | "DIRECT_POST")
+                      }
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold"
+                    >
+                      <option value="MEDIA_UPLOAD">📥 Gửi nháp vào TikTok Inbox</option>
+                      <option value="DIRECT_POST">📤 Đăng trực tiếp lên kênh TikTok</option>
+                    </select>
+                  </div>
+
+                  {tiktokMode === "DIRECT_POST" && (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Quyền riêng tư TikTok <span className="text-rose-600">*</span>
+                      </label>
+                      <select
+                        value={tiktokPrivacy}
+                        onChange={(e) => setTiktokPrivacy(e.target.value)}
+                        className={`w-full rounded-xl border px-3 py-2 text-xs font-bold ${
+                          !tiktokPrivacy
+                            ? "border-amber-400 bg-amber-50/40 text-slate-800"
+                            : "border-slate-300 bg-white text-slate-900"
+                        }`}
+                      >
+                        <option value="">-- Vui lòng chọn quyền riêng tư --</option>
+                        <option value="SELF_ONLY">Chỉ mình tôi (Riêng tư — SELF_ONLY)</option>
+                        <option
+                          value="PUBLIC_TO_EVERYONE"
+                          disabled={tiktokCap !== null && !tiktokCap.audit_approved}
+                        >
+                          Công khai với mọi người{" "}
+                          {tiktokCap !== null && !tiktokCap.audit_approved
+                            ? "(Cần App qua TikTok Audit)"
+                            : ""}
+                        </option>
+                        <option
+                          value="FOLLOWER_OF_CREATOR"
+                          disabled={tiktokCap !== null && !tiktokCap.audit_approved}
+                        >
+                          Người theo dõi{" "}
+                          {tiktokCap !== null && !tiktokCap.audit_approved
+                            ? "(Cần App qua TikTok Audit)"
+                            : ""}
+                        </option>
+                        <option
+                          value="MUTUAL_FOLLOW_FRIENDS"
+                          disabled={tiktokCap !== null && !tiktokCap.audit_approved}
+                        >
+                          Bạn bè theo dõi chung{" "}
+                          {tiktokCap !== null && !tiktokCap.audit_approved
+                            ? "(Cần App qua TikTok Audit)"
+                            : ""}
+                        </option>
+                      </select>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}
@@ -1645,6 +1745,38 @@ export function SocialMultiPostView({
             disabled={working}
           />
 
+          {/* TikTok Preflight Warnings on Multi-Channel */}
+          {checked.tiktok &&
+            !(attachmentMode === "video" && Boolean(videoEditor.video)) &&
+            mediaItems.filter((m) => m.media_kind === "image").length === 0 && (
+              <div
+                role="alert"
+                className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 flex items-start gap-2.5"
+              >
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-extrabold">
+                    Cảnh báo Preflight TikTok: Chưa có Hình ảnh hoặc Video đính kèm
+                  </p>
+                  <p className="mt-0.5 leading-relaxed">
+                    TikTok không hỗ trợ bài đăng chỉ có chữ. Hãy đính kèm{" "}
+                    <strong>1 Video</strong> (gửi thẳng <code>FILE_UPLOAD</code> không cần R2 / verified domain) hoặc{" "}
+                    <strong>Hình ảnh</strong>, hoặc bỏ tích kênh TikTok trước khi gửi.
+                  </p>
+                </div>
+              </div>
+            )}
+
+          {checked.tiktok && tiktokMode === "DIRECT_POST" && !tiktokPrivacy && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50/70 px-3.5 py-2 text-xs font-semibold text-amber-900 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                Bạn đang chọn <strong>Đăng trực tiếp TikTok</strong> — vui lòng chọn{" "}
+                <strong>Quyền riêng tư TikTok</strong> ở trên trước khi gửi hoặc hẹn giờ.
+              </span>
+            </div>
+          )}
+
           {/* Footer Submit */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100">
             <button
@@ -1659,16 +1791,29 @@ export function SocialMultiPostView({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={working}
+                disabled={
+                  working ||
+                  (checked.tiktok &&
+                    ((!(attachmentMode === "video" && Boolean(videoEditor.video)) &&
+                      mediaItems.filter((m) => m.media_kind === "image").length === 0) ||
+                      (tiktokMode === "DIRECT_POST" && !tiktokPrivacy)))
+                }
                 onClick={() => setScheduleOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs font-bold text-[#1267CC] hover:bg-blue-100"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs font-bold text-[#1267CC] hover:bg-blue-100 disabled:opacity-50"
               >
                 <CalendarClock className="w-4 h-4" /> Hẹn giờ
               </button>
 
               <button
                 type="button"
-                disabled={working || checkedList.length === 0}
+                disabled={
+                  working ||
+                  checkedList.length === 0 ||
+                  (checked.tiktok &&
+                    ((!(attachmentMode === "video" && Boolean(videoEditor.video)) &&
+                      mediaItems.filter((m) => m.media_kind === "image").length === 0) ||
+                      (tiktokMode === "DIRECT_POST" && !tiktokPrivacy)))
+                }
                 onClick={() => void handleDispatchSelectedChannels()}
                 className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#0284C7] to-[#0EA5E9] px-6 py-3 text-xs sm:text-sm font-extrabold text-white shadow-md hover:from-[#0369A1] hover:to-[#0284C7] disabled:opacity-50"
               >
@@ -1977,9 +2122,16 @@ interface ProviderConfigResponse {
     configured: boolean;
   };
   tiktok: {
+    env_mode?: "sandbox" | "production";
     client_key: string;
     has_client_secret: boolean;
     client_secret_hint: string;
+    prod_client_key?: string;
+    has_prod_client_secret?: boolean;
+    prod_client_secret_hint?: string;
+    sandbox_client_key?: string;
+    has_sandbox_client_secret?: boolean;
+    sandbox_client_secret_hint?: string;
     has_webhook_secret: boolean;
     webhook_secret_hint: string;
     oauth_scopes: string;
@@ -2010,8 +2162,13 @@ export function SocialApiConfigView({
     meta_app_id: "",
     meta_app_secret: "",
     meta_delete_api_approved: false,
+    tiktok_env_mode: "sandbox" as "sandbox" | "production",
     tiktok_client_key: "",
     tiktok_client_secret: "",
+    tiktok_prod_client_key: "",
+    tiktok_prod_client_secret: "",
+    tiktok_sandbox_client_key: "",
+    tiktok_sandbox_client_secret: "",
     tiktok_webhook_secret: "",
     tiktok_oauth_scopes: "user.info.basic,video.publish,video.upload",
     tiktok_audit_approved: false,
@@ -2045,8 +2202,18 @@ export function SocialApiConfigView({
         meta_app_id: res.facebook_page.app_id || "",
         meta_app_secret: "",
         meta_delete_api_approved: Boolean(res.facebook_page.delete_api_approved),
+        tiktok_env_mode:
+          res.tiktok.env_mode === "sandbox" ? "sandbox" : "production",
         tiktok_client_key: res.tiktok.client_key || "",
         tiktok_client_secret: "",
+        tiktok_prod_client_key:
+          res.tiktok.prod_client_key ||
+          (res.tiktok.env_mode !== "sandbox" ? res.tiktok.client_key || "" : ""),
+        tiktok_prod_client_secret: "",
+        tiktok_sandbox_client_key:
+          res.tiktok.sandbox_client_key ||
+          (res.tiktok.env_mode === "sandbox" ? res.tiktok.client_key || "" : ""),
+        tiktok_sandbox_client_secret: "",
         tiktok_webhook_secret: "",
         tiktok_oauth_scopes:
           res.tiktok.oauth_scopes || "user.info.basic,video.publish,video.upload",
@@ -2087,10 +2254,22 @@ export function SocialApiConfigView({
               ? { meta_app_secret: form.meta_app_secret.trim() }
               : {}),
             meta_delete_api_approved: form.meta_delete_api_approved,
-            tiktok_client_key: form.tiktok_client_key.trim(),
-            ...(form.tiktok_client_secret.trim()
-              ? { tiktok_client_secret: form.tiktok_client_secret.trim() }
+            tiktok_env_mode: form.tiktok_env_mode,
+            tiktok_prod_client_key: form.tiktok_prod_client_key.trim(),
+            ...(form.tiktok_prod_client_secret.trim()
+              ? { tiktok_prod_client_secret: form.tiktok_prod_client_secret.trim() }
               : {}),
+            tiktok_sandbox_client_key: form.tiktok_sandbox_client_key.trim(),
+            ...(form.tiktok_sandbox_client_secret.trim()
+              ? {
+                  tiktok_sandbox_client_secret:
+                    form.tiktok_sandbox_client_secret.trim(),
+                }
+              : {}),
+            tiktok_client_key:
+              form.tiktok_env_mode === "sandbox"
+                ? form.tiktok_sandbox_client_key.trim()
+                : form.tiktok_prod_client_key.trim(),
             ...(form.tiktok_webhook_secret.trim()
               ? { tiktok_webhook_secret: form.tiktok_webhook_secret.trim() }
               : {}),
@@ -2114,6 +2293,8 @@ export function SocialApiConfigView({
         zalo_app_secret: "",
         meta_app_secret: "",
         tiktok_client_secret: "",
+        tiktok_prod_client_secret: "",
+        tiktok_sandbox_client_secret: "",
         tiktok_webhook_secret: "",
         r2_access_key_id: "",
         r2_secret_access_key: "",
@@ -2604,38 +2785,142 @@ export function SocialApiConfigView({
                   </h3>
                 </div>
                 <Badge tone={cfgData?.tiktok.configured ? "green" : "amber"}>
-                  {cfgData?.tiktok.configured ? "Đã đủ khóa" : "Chưa điền"}
+                  {cfgData?.tiktok.configured
+                    ? form.tiktok_env_mode === "sandbox"
+                      ? "Đang bật Sandbox"
+                      : "Đang bật Production"
+                    : "Chưa điền"}
                 </Badge>
               </div>
               <div>
                 <label className="block font-bold text-slate-700 mb-1">
-                  TikTok Client Key
+                  Môi trường TikTok đang kích hoạt
+                </label>
+                <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-200 bg-white p-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setForm((p) => ({ ...p, tiktok_env_mode: "sandbox" }))
+                    }
+                    className={`rounded-lg py-1.5 text-xs font-extrabold transition ${
+                      form.tiktok_env_mode === "sandbox"
+                        ? "bg-amber-500 text-white shadow-2xs"
+                        : "text-slate-600 hover:bg-slate-50"
+                    }`}
+                  >
+                    Sandbox (Thử nghiệm)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setForm((p) => ({ ...p, tiktok_env_mode: "production" }))
+                    }
+                    className={`rounded-lg py-1.5 text-xs font-extrabold transition ${
+                      form.tiktok_env_mode === "production"
+                        ? "bg-[#0284C7] text-white shadow-2xs"
+                        : "text-slate-600 hover:bg-slate-50"
+                    }`}
+                  >
+                    Production (Chính thức)
+                  </button>
+                </div>
+              </div>
+              {form.tiktok_env_mode === "sandbox" ? (
+                <>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Sandbox Client Key
+                    </label>
+                    <input
+                      type="text"
+                      value={form.tiktok_sandbox_client_key}
+                      onChange={(e) =>
+                        setForm((p) => ({
+                          ...p,
+                          tiktok_sandbox_client_key: e.target.value,
+                        }))
+                      }
+                      placeholder="sb..."
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Sandbox Client Secret{" "}
+                      {cfgData?.tiktok.sandbox_client_secret_hint
+                        ? `(Đã lưu: ${cfgData.tiktok.sandbox_client_secret_hint})`
+                        : ""}
+                    </label>
+                    <input
+                      type="password"
+                      value={form.tiktok_sandbox_client_secret}
+                      onChange={(e) =>
+                        setForm((p) => ({
+                          ...p,
+                          tiktok_sandbox_client_secret: e.target.value,
+                        }))
+                      }
+                      placeholder="Để trống nếu giữ nguyên"
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono"
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Production Client Key
+                    </label>
+                    <input
+                      type="text"
+                      value={form.tiktok_prod_client_key}
+                      onChange={(e) =>
+                        setForm((p) => ({
+                          ...p,
+                          tiktok_prod_client_key: e.target.value,
+                        }))
+                      }
+                      placeholder="aw..."
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Production Client Secret{" "}
+                      {cfgData?.tiktok.prod_client_secret_hint
+                        ? `(Đã lưu: ${cfgData.tiktok.prod_client_secret_hint})`
+                        : ""}
+                    </label>
+                    <input
+                      type="password"
+                      value={form.tiktok_prod_client_secret}
+                      onChange={(e) =>
+                        setForm((p) => ({
+                          ...p,
+                          tiktok_prod_client_secret: e.target.value,
+                        }))
+                      }
+                      placeholder="Để trống nếu giữ nguyên"
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono"
+                    />
+                  </div>
+                </>
+              )}
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Quyền OAuth (Scopes trên TikTok Portal)
                 </label>
                 <input
                   type="text"
-                  value={form.tiktok_client_key}
+                  value={form.tiktok_oauth_scopes}
                   onChange={(e) =>
-                    setForm((p) => ({ ...p, tiktok_client_key: e.target.value }))
+                    setForm((p) => ({
+                      ...p,
+                      tiktok_oauth_scopes: e.target.value,
+                    }))
                   }
-                  placeholder="Nhập Client Key..."
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono"
-                />
-              </div>
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">
-                  TikTok Client Secret{" "}
-                  {cfgData?.tiktok.client_secret_hint
-                    ? `(Đã lưu: ${cfgData.tiktok.client_secret_hint})`
-                    : ""}
-                </label>
-                <input
-                  type="password"
-                  value={form.tiktok_client_secret}
-                  onChange={(e) =>
-                    setForm((p) => ({ ...p, tiktok_client_secret: e.target.value }))
-                  }
-                  placeholder="Để trống nếu giữ nguyên"
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono"
+                  placeholder="user.info.basic,video.publish,video.upload,user.info.stats,video.list"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-[11px] font-mono"
                 />
               </div>
               <div>

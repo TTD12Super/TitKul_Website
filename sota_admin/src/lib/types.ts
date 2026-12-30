@@ -83,6 +83,15 @@ export interface ContentTypeConfig {
   diachi?: boolean;
   nghenghiep?: boolean;
   danhgia?: boolean;
+  /** News / case study can be published to several public websites. */
+  sites?: boolean;
+  allowed_sites?: string[];
+  /** Per-website HDSD collections (guide-main / guide-mamnon / guide-phothong). */
+  guide?: boolean;
+  guide_site?: string;
+  guide_products?: Array<{ key: string; label: string }>;
+  guide_audiences?: string[];
+  file_bucket?: string;
   check?: Record<string, string>;
   width?: number;
   height?: number;
@@ -130,6 +139,7 @@ export interface ModuleConfigPayload {
     permission_groups_enabled: boolean;
   };
   runtime_flags: RuntimeFlags;
+  public_sites?: Array<{ code: string; label: string }>;
   media: {
     thumb_endpoint_template: string;
     upload_endpoint: string;
