@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties, type MouseEvent } from "react";
 import { LandingHeader } from "./LandingHeader";
 import { SiteFooter } from "./SiteFooter";
 import { PublicContactFloat } from "./PublicContactFloat";
@@ -54,6 +54,32 @@ const productSlides = [
   },
 ];
 
+function openSchoolLevel(event: MouseEvent<HTMLAnchorElement>) {
+  const link = event.currentTarget;
+  if (
+    event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
+    typeof link.animate !== "function"
+  ) return;
+
+  event.preventDefault();
+  link.dataset.pressed = "true";
+  const bounce = link.animate(
+    [
+      { transform: "translateY(2px) scale(0.95)", offset: 0 },
+      { transform: "translateY(-8px) scale(1.05)", offset: 0.55 },
+      { transform: "translateY(0) scale(1)", offset: 1 },
+    ],
+    { duration: 290, easing: "ease-in-out" },
+  );
+  void bounce.finished.then(() => {
+    delete link.dataset.pressed;
+    window.location.assign(link.href);
+  }, () => {
+    delete link.dataset.pressed;
+  });
+}
+
 function LandingHero() {
   return (
     <section className="tk-home-hero" id="tk-home-hero" aria-labelledby="tk-home-hero-title">
@@ -63,6 +89,32 @@ function LandingHero() {
           <h1 id="tk-home-hero-title">Kiến tạo giải pháp số<span>cho giáo dục hiện đại</span></h1>
           <p className="tk-home-hero__description">Công ty Cổ Phần Titkul được thành lập năm 2020, chuyên về nghiên cứu &amp; sản xuất phần mềm ứng dụng trí tuệ nhân tạo phục vụ chuyển đổi số cho cơ quan, ban ngành và hệ thống quản lý trường học thông minh kết nối CSDL dùng chung của Sở GD &amp; ĐT Tp.HCM.</p>
           <p className="tk-home-hero__support"><span aria-hidden="true">✓</span>Quản lý trường học thông minh từ Mầm Non, Tiểu học đến THPT</p>
+          <nav className="tk-home-hero__site-links" aria-labelledby="tk-home-hero-site-question">
+            <p id="tk-home-hero-site-question">Bạn quan tâm đến nội dung nào?</p>
+            <a
+              className="tk-home-hero__site-link tk-home-hero__site-link--main"
+              href="/trang-chu"
+              onClick={openSchoolLevel}
+            >
+              <span className="tk-home-hero__site-icon" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round">
+                  <rect x="1.5" y="2.5" width="13" height="11" rx="2" />
+                  <path d="M2 6h12M4.5 4.3h.1M7 4.3h.1" />
+                </svg>
+              </span>
+              <span>Tổng quan</span>
+              <span className="tk-home-hero__site-arrow" aria-hidden="true">→</span>
+            </a>
+            <a
+              className="tk-home-hero__site-link tk-home-hero__site-link--preschool"
+              href={process.env.TITKUL_PRESCHOOL_URL || "http://127.0.0.1:3002/"}
+              onClick={openSchoolLevel}
+            >
+              <span className="tk-home-hero__site-icon" aria-hidden="true">🌱</span>
+              <span>Mầm non</span>
+              <span className="tk-home-hero__site-arrow" aria-hidden="true">→</span>
+            </a>
+          </nav>
         </div>
         <div className="tk-home-hero__visual">
           <div className="tk-home-dashboard-frame"><div className="tk-home-dashboard-bar" aria-hidden="true"><span className="tk-home-dashboard-dots"><i /><i /><i /></span></div>

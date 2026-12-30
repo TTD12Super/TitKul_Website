@@ -1021,3 +1021,99 @@ body:has(.tk-ecosystem) .scrollToTop:hover { border-color: #2a57a8; background-c
   .tk-home-logo img { top: -97px; left: -56px; width: 252px; height: 252px; }
   .tk-home-header-cta { min-height: 40px; gap: 7px; padding-inline: 10px; font-size: 10px; }
 }
+
+.tk-home-hero__site-links {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: min(100%, 264px);
+  gap: 9px;
+  margin-top: 24px;
+}
+
+.tk-home-hero__site-links > p {
+  grid-column: 1 / -1;
+  margin: 0 0 2px;
+  color: #294564;
+  font-size: 14px;
+  font-weight: 750;
+  line-height: 1.4;
+}
+
+.tk-home-hero__site-link {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) 13px;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  box-sizing: border-box;
+  border: 2px solid transparent;
+  padding: 6px 7px;
+  font-size: 13px;
+  font-weight: 750;
+  line-height: 1.25;
+  text-decoration: none;
+  transition: background-color 160ms ease, box-shadow 160ms ease;
+}
+
+.tk-home-hero__site-icon,
+.tk-home-hero__site-arrow {
+  display: grid;
+  place-items: center;
+}
+
+.tk-home-hero__site-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 7px;
+  background: rgb(255 255 255 / 24%);
+  font-size: 16px;
+}
+
+.tk-home-hero__site-arrow {
+  font-size: 18px;
+}
+
+.tk-home-hero__site-link--main {
+  border-radius: 999px;
+  background: #2453a4;
+  color: #fff;
+  border-color: #eaf2ff;
+  box-shadow: 0 4px 0 #12346f;
+}
+
+.tk-home-hero__site-link--main:hover {
+  background: #183e82;
+  color: #fff;
+}
+
+.tk-home-hero__site-link--preschool {
+  border-color: #fff9db;
+  border-radius: 17px;
+  background: linear-gradient(180deg, #ffe88b, #ffcb43);
+  color: #62411a;
+  box-shadow: 0 4px 0 #ac6b17;
+}
+
+.tk-home-hero__site-link--preschool:hover {
+  background: #ffe188;
+  color: #563511;
+}
+
+.tk-home-hero__site-link:focus-visible {
+  outline: 3px solid #255aa7;
+  outline-offset: 4px;
+}
+
+.tk-home-hero__site-link--main:is(:active, [data-pressed="true"]) {
+  background: #12346f;
+  color: #fff;
+}
+
+.tk-home-hero__site-link--preschool:is(:active, [data-pressed="true"]) {
+  background: #d7890c;
+  color: #2e1a06;
+}
+
+.tk-home-hero__site-link[data-pressed="true"] {
+  transition: none;
+}

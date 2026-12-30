@@ -1,0 +1,647 @@
+/* ==========================================================================
+ * TITKUL MẦM NON — STORYBOOK THEME, TOY BUTTONS, CARDS & 6-LAYER SCENES
+ * ========================================================================== */
+
+.pk-world {
+  font-family: var(--pk-font-body);
+  color: var(--pk-ink);
+  background: var(--pk-sky-pale);
+  overflow-x: clip;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+}
+
+.pk-world h1,
+.pk-world h2,
+.pk-world h3,
+.pk-world h4,
+.pk-display {
+  font-family: var(--pk-font-display);
+  letter-spacing: -0.01em;
+}
+
+/* Sticker Headline Effect (Section 6.2) */
+.pk-sticker-title {
+  font-family: var(--pk-font-display);
+  font-weight: 800;
+  line-height: 1.14;
+  color: var(--pk-ink);
+  text-shadow:
+    0 3px 0 #ffffff,
+    0 -2px 0 #ffffff,
+    2px 0 0 #ffffff,
+    -2px 0 0 #ffffff,
+    2px 2px 0 #ffffff,
+    -2px 2px 0 #ffffff,
+    0 8px 20px rgba(24, 59, 86, 0.16);
+}
+
+.pk-sticker-title--on-dark {
+  color: #fffdf6;
+  text-shadow:
+    0 3px 0 #4d260e,
+    2px 0 0 #4d260e,
+    -2px 0 0 #4d260e,
+    0 8px 22px rgba(34, 15, 4, 0.45);
+}
+
+.pk-world .grid > * {
+  min-width: 0;
+}
+
+.pk-cloud-card,
+.pk-wood-frame,
+.pk-sticker-card,
+.pk-pinned-note,
+.pk-storybook-card,
+.pk-crystal-card,
+.pk-cartoon-tv,
+.pk-postcard {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Typography responsive scale (Section 6.2) */
+.pk-h1-hero {
+  font-size: clamp(1.72rem, 5.8vw, 4.25rem);
+  line-height: 1.12;
+  overflow-wrap: anywhere;
+}
+
+.pk-h2-sec {
+  font-size: clamp(1.5rem, 4.4vw, 3.15rem);
+  line-height: 1.16;
+  overflow-wrap: anywhere;
+}
+
+.pk-h3-card {
+  font-size: clamp(1.3rem, 2vw, 1.85rem);
+  line-height: 1.24;
+}
+
+.pk-body-lead {
+  font-size: clamp(1.03rem, 1.3vw, 1.2rem);
+  line-height: 1.7;
+}
+
+/* ==========================================================================
+ * 6-LAYER SCENE ARCHITECTURE (Section 5.2)
+ * ========================================================================== */
+.pk-scene {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+
+.pk-scene--sky {
+  background: linear-gradient(180deg, #65d5ff 0%, #aeeaff 55%, #dff8ff 100%);
+}
+
+.pk-scene--sky-lower {
+  background: linear-gradient(180deg, #aeeaff 0%, #dff8ff 52%, #c5f0a4 100%);
+}
+
+.pk-scene--meadow {
+  background: linear-gradient(180deg, #c8f29b 0%, #9be061 48%, #7bc843 100%);
+}
+
+.pk-scene--playground {
+  background: linear-gradient(180deg, #8ad64e 0%, #a5e66c 50%, #76be3f 100%);
+}
+
+.pk-scene--forest {
+  background: linear-gradient(180deg, #7ec646 0%, #5da63c 55%, #8a562c 100%);
+}
+
+.pk-scene--underground {
+  background: linear-gradient(180deg, #9d5b2c 0%, #b86c36 45%, #8b4b22 100%);
+}
+
+.pk-scene--underground-deep {
+  background: linear-gradient(180deg, #8b4b22 0%, #6f3918 55%, #55290f 100%);
+}
+
+.pk-scene__bg {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.pk-scene__bg-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: var(--pk-bg-pos-desktop, center center);
+  display: block;
+}
+
+/* Soft selective atmosphere veil — NEVER a heavy dark overlay (Section 4.3) */
+.pk-scene__veil--sky {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 28% 44%, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0.06) 62%, transparent 100%);
+}
+
+.pk-scene__veil--meadow {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 50%, rgba(255, 252, 235, 0.24) 0%, transparent 72%);
+}
+
+.pk-scene__veil--underground {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 45%, rgba(255, 224, 130, 0.16) 0%, rgba(62, 26, 8, 0.14) 85%);
+}
+
+.pk-scene__ambient {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.pk-scene__content {
+  position: relative;
+  z-index: 4;
+}
+
+.pk-scene__foreground {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+
+@media (max-width: 1023px) {
+  .pk-scene__bg-img {
+    object-position: var(--pk-bg-pos-tablet, var(--pk-bg-pos-desktop, center center));
+  }
+}
+
+@media (max-width: 639px) {
+  .pk-scene__bg-img {
+    object-position: var(--pk-bg-pos-mobile, center top);
+  }
+}
+
+/* ==========================================================================
+ * TOY BUTTON SYSTEM — EVERY BUTTON IS A TOY (Section 8)
+ * Minimum 44x44px target, tactile 3D press, hover lift, clear focus ring.
+ * ========================================================================== */
+.pk-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  min-height: 48px;
+  min-width: 48px;
+  padding: 0.72rem 1.45rem;
+  font-family: var(--pk-font-display);
+  font-weight: 800;
+  font-size: 1.05rem;
+  line-height: 1.15;
+  text-decoration: none;
+  cursor: pointer;
+  user-select: none;
+  border: none;
+  transition:
+    transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1),
+    box-shadow 200ms ease,
+    filter 200ms ease;
+}
+
+.pk-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--pk-focus-ring) !important;
+}
+
+.pk-btn:disabled,
+.pk-btn[aria-disabled="true"] {
+  opacity: 0.65;
+  cursor: not-allowed;
+  transform: none !important;
+}
+
+.pk-btn--sm {
+  min-height: 44px;
+  padding: 0.52rem 1.1rem;
+  font-size: 0.95rem;
+}
+
+.pk-btn--lg {
+  min-height: 56px;
+  padding: 0.9rem 1.85rem;
+  font-size: 1.14rem;
+}
+
+@media (max-width: 400px) {
+  .pk-btn {
+    padding: 0.65rem 1.05rem;
+    font-size: 0.94rem;
+    max-width: 100%;
+  }
+  .pk-btn--lg {
+    min-height: 50px;
+    padding: 0.72rem 1.2rem;
+    font-size: 0.98rem;
+  }
+}
+
+/* 8.1A: Primary 3D Candy Toy Button */
+.pk-btn--candy-mango {
+  border-radius: var(--pk-radius-pill);
+  color: #4a2100;
+  background:
+    radial-gradient(circle at 18% 24%, rgba(255, 255, 255, 0.55) 0 8%, transparent 9%),
+    radial-gradient(circle at 84% 72%, rgba(255, 255, 255, 0.28) 0 5%, transparent 6%),
+    linear-gradient(180deg, #ffd449 0%, #ff9b35 58%, #f47c16 100%);
+  border: 3px solid #fff6d1;
+  box-shadow:
+    0 6px 0 #b85200,
+    0 12px 22px rgba(184, 82, 0, 0.34),
+    inset 0 3px 0 rgba(255, 255, 255, 0.65);
+}
+
+.pk-btn--candy-green {
+  border-radius: var(--pk-radius-pill);
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(16, 74, 34, 0.55);
+  background:
+    radial-gradient(circle at 18% 24%, rgba(255, 255, 255, 0.45) 0 8%, transparent 9%),
+    linear-gradient(180deg, #6ee28a 0%, #39b968 58%, #24964e 100%);
+  border: 3px solid #e6ffed;
+  box-shadow:
+    0 6px 0 #186835,
+    0 12px 22px rgba(24, 104, 53, 0.3),
+    inset 0 3px 0 rgba(255, 255, 255, 0.5);
+}
+
+.pk-btn--candy-ocean {
+  border-radius: var(--pk-radius-pill);
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(8, 56, 104, 0.55);
+  background:
+    radial-gradient(circle at 18% 24%, rgba(255, 255, 255, 0.45) 0 8%, transparent 9%),
+    linear-gradient(180deg, #5ccbff 0%, #1d96ec 56%, #0f74c7 100%);
+  border: 3px solid #e3f7ff;
+  box-shadow:
+    0 6px 0 #094f8c,
+    0 12px 22px rgba(9, 79, 140, 0.3),
+    inset 0 3px 0 rgba(255, 255, 255, 0.55);
+}
+
+.pk-btn--candy-pink {
+  border-radius: var(--pk-radius-pill);
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(122, 22, 68, 0.55);
+  background:
+    radial-gradient(circle at 18% 24%, rgba(255, 255, 255, 0.45) 0 8%, transparent 9%),
+    linear-gradient(180deg, #ff9ec7 0%, #f55d9d 56%, #d93c7e 100%);
+  border: 3px solid #ffe8f2;
+  box-shadow:
+    0 6px 0 #9e2257,
+    0 12px 22px rgba(158, 34, 87, 0.3),
+    inset 0 3px 0 rgba(255, 255, 255, 0.55);
+}
+
+/* 8.1B: Secondary Cloud Button */
+.pk-btn--cloud {
+  border-radius: 30px 34px 28px 32px;
+  color: var(--pk-ink);
+  background:
+    radial-gradient(circle at 22% 18%, #ffffff 0%, #f3fbff 68%, #dff4ff 100%);
+  border: 3px solid #59c6f8;
+  box-shadow:
+    0 6px 0 #3aa5db,
+    0 12px 20px rgba(32, 156, 238, 0.22),
+    inset 0 3px 0 #ffffff;
+}
+
+/* 8.1C: Wooden Signpost Button */
+.pk-btn--wood {
+  border-radius: 18px 22px 18px 20px;
+  color: #fff9eb;
+  text-shadow: 0 2px 0 #58310f;
+  background:
+    repeating-linear-gradient(
+      8deg,
+      rgba(255, 226, 179, 0.1) 0px,
+      rgba(255, 226, 179, 0.1) 5px,
+      rgba(88, 49, 15, 0.08) 5px,
+      rgba(88, 49, 15, 0.08) 11px
+    ),
+    linear-gradient(180deg, #d89648 0%, #b5702a 60%, #995a1d 100%);
+  border: 3px solid #f7d098;
+  box-shadow:
+    0 6px 0 #5c3310,
+    0 12px 22px rgba(68, 36, 9, 0.34),
+    inset 0 2px 0 rgba(255, 240, 209, 0.55);
+}
+
+/* 8.1D: Die-Cut Sticker Button */
+.pk-btn--sticker {
+  border-radius: 22px;
+  color: var(--pk-ink);
+  background: linear-gradient(180deg, #fffdf5 0%, #fff0bd 100%);
+  border: 3.5px solid #ffffff;
+  box-shadow:
+    0 0 0 2px #f2b728,
+    0 6px 0 #d9960b,
+    0 10px 18px rgba(24, 59, 86, 0.18);
+}
+
+/* Micro-interactions: Hover lift + Active squish (Section 8.3) */
+.pk-btn:hover:not(:disabled):not([aria-disabled="true"]) {
+  transform: translateY(-4px) scale(1.015);
+  filter: brightness(1.03);
+}
+
+.pk-btn:hover .pk-btn__sparkle {
+  transform: rotate(18deg) scale(1.18);
+}
+
+.pk-btn:hover .pk-btn__peek {
+  transform: translateY(-4px) rotate(6deg);
+}
+
+.pk-btn:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: translateY(3px) scale(0.99);
+}
+
+.pk-btn--candy-mango:active:not(:disabled) {
+  box-shadow: 0 2px 0 #b85200, 0 5px 10px rgba(184, 82, 0, 0.25);
+}
+.pk-btn--candy-green:active:not(:disabled) {
+  box-shadow: 0 2px 0 #186835, 0 5px 10px rgba(24, 104, 53, 0.25);
+}
+.pk-btn--candy-ocean:active:not(:disabled) {
+  box-shadow: 0 2px 0 #094f8c, 0 5px 10px rgba(9, 79, 140, 0.25);
+}
+.pk-btn--candy-pink:active:not(:disabled) {
+  box-shadow: 0 2px 0 #9e2257, 0 5px 10px rgba(158, 34, 87, 0.25);
+}
+.pk-btn--cloud:active:not(:disabled) {
+  box-shadow: 0 2px 0 #3aa5db, 0 5px 10px rgba(32, 156, 238, 0.2);
+}
+.pk-btn--wood:active:not(:disabled) {
+  box-shadow: 0 2px 0 #5c3310, 0 5px 10px rgba(68, 36, 9, 0.25);
+}
+.pk-btn--sticker:active:not(:disabled) {
+  box-shadow: 0 0 0 2px #f2b728, 0 2px 0 #d9960b, 0 5px 10px rgba(24, 59, 86, 0.16);
+}
+
+.pk-btn__sparkle,
+.pk-btn__peek {
+  transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* ==========================================================================
+ * STORYBOOK CONTAINERS & CARDS (Never plain corporate white rectangles!)
+ * ========================================================================== */
+
+/* Cloud Card */
+.pk-cloud-card {
+  position: relative;
+  background: linear-gradient(180deg, #ffffff 0%, #fffdf6 100%);
+  border-radius: 36px 42px 34px 38px;
+  border: 4px solid #ffffff;
+  box-shadow:
+    0 0 0 2.5px rgba(101, 213, 255, 0.55),
+    0 16px 36px rgba(19, 89, 138, 0.14);
+}
+
+/* Warm Wooden Classroom / Garden Board */
+.pk-wood-frame {
+  position: relative;
+  background:
+    repeating-linear-gradient(
+      6deg,
+      rgba(255, 235, 196, 0.08) 0px,
+      rgba(255, 235, 196, 0.08) 7px,
+      rgba(88, 49, 15, 0.07) 7px,
+      rgba(88, 49, 15, 0.07) 14px
+    ),
+    linear-gradient(180deg, #d7954b 0%, #b36f2b 100%);
+  border-radius: 34px;
+  border: 4px solid #f7cf96;
+  padding: 12px;
+  box-shadow: 0 10px 0 #6d3d14, 0 20px 42px rgba(54, 28, 6, 0.28);
+}
+
+.pk-wood-frame__paper {
+  background: var(--pk-cream);
+  border-radius: 24px;
+  border: 2.5px dashed #e6be82;
+}
+
+/* Die-Cut Sticker Card */
+.pk-sticker-card {
+  position: relative;
+  background: var(--pk-cream-warm);
+  border-radius: 30px;
+  border: 5px solid #ffffff;
+  box-shadow:
+    0 8px 0 rgba(24, 59, 86, 0.1),
+    0 18px 36px rgba(24, 59, 86, 0.15);
+  transition: transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 240ms ease;
+}
+
+.pk-sticker-card:hover {
+  transform: translateY(-5px);
+  box-shadow:
+    0 12px 0 rgba(24, 59, 86, 0.11),
+    0 24px 44px rgba(24, 59, 86, 0.2);
+}
+
+/* Pinned Bulletin Paper (Section 6 — News Bulletin Board) */
+.pk-pinned-note {
+  position: relative;
+  background: #fffdf5;
+  border-radius: 22px 26px 24px 20px;
+  border: 3px solid #fff3cf;
+  box-shadow:
+    0 10px 24px rgba(68, 34, 10, 0.2),
+    0 4px 0 rgba(133, 77, 30, 0.18);
+  transition: transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.pk-pinned-note:hover {
+  transform: translateY(-6px) rotate(0deg) !important;
+}
+
+/* Washi Tape strip on top of pinned cards */
+.pk-washi-tape {
+  position: absolute;
+  top: -11px;
+  left: 50%;
+  transform: translateX(-50%) rotate(-2deg);
+  width: 86px;
+  height: 22px;
+  border-radius: 4px;
+  opacity: 0.92;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.12);
+  pointer-events: none;
+}
+
+/* Open Storybook Page Card (Section 5 — Forest Stories) */
+.pk-storybook-card {
+  position: relative;
+  background:
+    linear-gradient(90deg, #f3e4c3 0%, #fffaf0 6%, #fffdf8 96%, #f6ebd2 100%);
+  border-radius: 18px 30px 30px 18px;
+  border: 3px solid #ffffff;
+  box-shadow:
+    -6px 0 0 #d99b52,
+    0 10px 0 rgba(112, 69, 44, 0.16),
+    0 18px 36px rgba(45, 29, 12, 0.18);
+  transition: transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.pk-storybook-card:hover {
+  transform: translateY(-5px) rotate(-0.4deg);
+}
+
+/* Underground Crystal Lantern Card (Tầng Lòng Đất) */
+.pk-crystal-card {
+  position: relative;
+  background: linear-gradient(180deg, #fffdf7 0%, #fff6e3 100%);
+  border-radius: 30px;
+  border: 4px solid #ffe49c;
+  box-shadow:
+    0 8px 0 #9c5323,
+    0 18px 38px rgba(48, 20, 5, 0.34),
+    0 0 24px rgba(255, 224, 85, 0.2);
+}
+
+/* Cartoon TV Frame (Section 7 — Tiny Cinema) */
+.pk-cartoon-tv {
+  position: relative;
+  background: linear-gradient(180deg, #ff9b35 0%, #e57115 100%);
+  border-radius: 36px;
+  border: 5px solid #fff3c4;
+  padding: 14px;
+  box-shadow:
+    0 10px 0 #9a4504,
+    0 22px 44px rgba(44, 18, 4, 0.35);
+}
+
+/* Postcard Letter Form (Section 9 — Contact Mailbox) */
+.pk-postcard {
+  position: relative;
+  background: #fffdf7;
+  border-radius: 32px;
+  padding: 10px;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #ff6868 0 14px,
+    #fffdf7 14px 26px,
+    #38b6ff 26px 40px,
+    #fffdf7 40px 52px
+  );
+  box-shadow:
+    0 12px 0 rgba(102, 53, 21, 0.25),
+    0 24px 48px rgba(46, 21, 6, 0.32);
+}
+
+.pk-postcard__inner {
+  background: var(--pk-cream-warm);
+  border-radius: 24px;
+}
+
+/* Playful Form Inputs */
+.pk-input {
+  width: 100%;
+  min-height: 48px;
+  border-radius: 18px;
+  border: 2.5px solid #d7c39e;
+  background: #ffffff;
+  padding: 0.72rem 1rem;
+  font-family: var(--pk-font-body);
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--pk-ink);
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.pk-input::placeholder {
+  color: #7b93a8;
+  font-weight: 500;
+}
+
+.pk-input:focus {
+  outline: none;
+  border-color: var(--pk-ocean-blue);
+  box-shadow: 0 0 0 4px rgba(101, 213, 255, 0.38);
+}
+
+/* Crayon hand-drawn underline accent */
+.pk-crayon-underline {
+  position: relative;
+  display: inline-block;
+}
+
+.pk-crayon-underline::after {
+  content: "";
+  position: absolute;
+  left: -2%;
+  right: -2%;
+  bottom: -4px;
+  height: 10px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ffd83d 0%, #ff9b35 55%, #ff81b5 100%);
+  opacity: 0.85;
+  z-index: -1;
+  transform: rotate(-1deg);
+}
+
+/* Rich HTML Article Reader inside Preschool Storybook */
+.pk-article-prose {
+  font-family: var(--pk-font-body);
+  font-size: 1.08rem;
+  line-height: 1.8;
+  color: var(--pk-ink);
+}
+
+.pk-article-prose p {
+  margin-bottom: 1.15em;
+}
+
+.pk-article-prose h2,
+.pk-article-prose h3,
+.pk-article-prose h4 {
+  font-family: var(--pk-font-display);
+  font-weight: 800;
+  color: var(--pk-ink);
+  margin-top: 1.5em;
+  margin-bottom: 0.6em;
+  line-height: 1.28;
+}
+
+.pk-article-prose ul,
+.pk-article-prose ol {
+  padding-left: 1.4em;
+  margin-bottom: 1.15em;
+}
+
+.pk-article-prose li {
+  margin-bottom: 0.4em;
+}
+
+.pk-article-prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 20px;
+  border: 4px solid #ffffff;
+  box-shadow: 0 10px 24px rgba(24, 59, 86, 0.14);
+  margin: 1.25rem auto;
+}
+
+.pk-article-prose a {
+  color: var(--pk-brand-blue);
+  font-weight: 700;
+  text-decoration: underline;
+}

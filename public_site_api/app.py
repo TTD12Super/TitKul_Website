@@ -251,6 +251,46 @@ def table(name: str) -> str:
     return f"`{PREFIX}{name}`"
 
 
+# Multi-site publishing: one Sota + one public API serve several websites.
+# Each news/case-study row stores the target sites in `table_news.sites` (comma list).
+PUBLIC_SITE_CODES = ("main", "mamnon", "phothong")
+SITE_QUERY_PATTERN = "^(" + "|".join(PUBLIC_SITE_CODES) + ")$"
+_NEWS_SITES_COLUMN: dict[str, bool] = {}
+
+
+def news_has_sites_column() -> bool:
+    cached = _NEWS_SITES_COLUMN.get("value")
+    if cached is not None:
+        return cached
+    try:
+        found = one(f"SHOW COLUMNS FROM {table('news')} LIKE 'sites'") is not None
+    except Exception:
+        return False
+    _NEWS_SITES_COLUMN["value"] = found
+    return found
+
+
+def news_site_clause(site: str) -> tuple[str, tuple[Any, ...]]:
+    """SQL fragment restricting news rows to one website.
+
+    Before migration 005 the column does not exist: the main site keeps showing
+    everything and the new sites show nothing.
+    """
+    if not isinstance(site, str):
+        site = "main"  # called directly from Python (Query default object), e.g. in tests
+    if site not in PUBLIC_SITE_CODES:
+        raise HTTPException(status_code=404, detail="Website not found")
+    if not news_has_sites_column():
+        return ("", ()) if site == "main" else (" AND 1=0", ())
+    return (" AND FIND_IN_SET(%s, REPLACE(sites, ' ', ''))", (site,))
+
+
+def case_study_floor(type_value: str, site: str) -> str:
+    # Legacy main-site case studies below id 678 are old PHP records hidden on purpose.
+    is_main = not isinstance(site, str) or site == "main"
+    return " AND id >= 678" if type_value == "case-study" and is_main else ""
+
+
 def json_value(value: Any) -> Any:
     if isinstance(value, Decimal):
         return float(value)
@@ -791,22 +831,33 @@ def health() -> dict[str, Any]:
 
 
 @app.get("/api/public/home")
-def home(view: str = Query(default="landing", pattern="^(landing|current)$"), lang: str = Query(default="vi", pattern="^(vi|en)$")) -> dict[str, Any]:
+def home(view: str = Query(default="landing", pattern="^(landing|current)$"), lang: str = Query(default="vi", pattern="^(vi|en)$"), site: str = Query(default="main", pattern=SITE_QUERY_PATTERN)) -> dict[str, Any]:
     title = localized_column("tenvi", "tenen", lang)
     summary = localized_column("motavi", "motaen", lang)
     with connection() as conn:
         with conn.cursor() as cursor:
-            cursor.execute(
-                f"SELECT {product_select(lang)} FROM {table('product')} WHERE type=%s AND hienthi>0 AND noibat>0 ORDER BY stt, id DESC LIMIT 0, 12",
-                ("san-pham",),
-            )
-            products = [{key: json_value(value) for key, value in row.items()} for row in cursor.fetchall()]
-            news_types = ("tin-tuc", "dich-vu", "huong-dan", "tinh-nang", "case-study")
-            placeholders = ",".join(["%s"] * len(news_types))
-            cursor.execute(
-                f"SELECT id, type, {title} AS title, tenkhongdauvi AS slug_vi, {summary} AS summary, photo, ngaytao AS created_at, noibat AS featured FROM {table('news')} WHERE type IN ({placeholders}) AND hienthi>0 AND noibat>0 ORDER BY stt, id DESC LIMIT 0, 24",
-                news_types,
-            )
+            if site == "main":
+                cursor.execute(
+                    f"SELECT {product_select(lang)} FROM {table('product')} WHERE type=%s AND hienthi>0 AND noibat>0 ORDER BY stt, id DESC LIMIT 0, 12",
+                    ("san-pham",),
+                )
+                products = [{key: json_value(value) for key, value in row.items()} for row in cursor.fetchall()]
+            else:
+                products = []
+            site_sql, site_params = news_site_clause(site)
+            if site in {"mamnon", "phothong"}:
+                dedicated_cs_type = f"case-study-{site}"
+                cursor.execute(
+                    f"SELECT id, type, {title} AS title, tenkhongdauvi AS slug_vi, {summary} AS summary, photo, ngaytao AS created_at, noibat AS featured FROM {table('news')} WHERE ((type IN ('tin-tuc', 'dich-vu', 'huong-dan', 'tinh-nang'){site_sql}) OR type=%s) AND hienthi>0 AND noibat>0 ORDER BY stt, id DESC LIMIT 0, 24",
+                    (*site_params, dedicated_cs_type),
+                )
+            else:
+                news_types = ("tin-tuc", "dich-vu", "huong-dan", "tinh-nang", "case-study")
+                placeholders = ",".join(["%s"] * len(news_types))
+                cursor.execute(
+                    f"SELECT id, type, {title} AS title, tenkhongdauvi AS slug_vi, {summary} AS summary, photo, ngaytao AS created_at, noibat AS featured FROM {table('news')} WHERE type IN ({placeholders}) AND hienthi>0 AND noibat>0{site_sql} ORDER BY stt, id DESC LIMIT 0, 24",
+                    (*news_types, *site_params),
+                )
             articles = [{key: json_value(value) for key, value in row.items()} for row in cursor.fetchall()]
     normalize_image_rows(products, "product", PUBLIC_PRODUCT_IMAGE_FALLBACK)
     normalize_image_rows(articles, "news", PUBLIC_NEWS_IMAGE_FALLBACK)
@@ -865,31 +916,217 @@ def get_product(slug: str, lang: str = Query(default="vi", pattern="^(vi|en)$"))
     }
 
 
+_DEDICATED_CASE_STUDY_BY_SITE = {
+    "mamnon": "case-study-mamnon",
+    "phothong": "case-study-phothong",
+}
+
+
+def _list_dedicated_case_studies_impl(case_type: str, site_code: str, lang: str, page: int, limit: int) -> dict[str, Any]:
+    select = article_select(lang)
+    offset = (page - 1) * limit
+    with connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(f"SELECT COUNT(*) AS total FROM {table('news')} WHERE type=%s AND hienthi>0", (case_type,))
+            total = int(cursor.fetchone()["total"])
+            cursor.execute(
+                f"SELECT {select} FROM {table('news')} WHERE type=%s AND hienthi>0 ORDER BY stt, id DESC LIMIT %s OFFSET %s",
+                (case_type, limit, offset),
+            )
+            items = [{key: json_value(value) for key, value in row.items()} for row in cursor.fetchall()]
+    normalize_image_rows(items, "news", PUBLIC_NEWS_IMAGE_FALLBACK)
+    return {"items": items, "page": page, "limit": limit, "total": total, "type": case_type, "site": site_code}
+
+
+def _get_dedicated_case_study_impl(case_type: str, slug: str, lang: str) -> dict[str, Any]:
+    select = article_select(lang)
+    slug_column = localized_column("tenkhongdauvi", "tenkhongdauen", lang)
+    item = one(f"SELECT {select} FROM {table('news')} WHERE {slug_column}=%s AND type=%s AND hienthi>0 LIMIT 1", (slug, case_type))
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"{case_type} not found")
+    item["photo"] = public_image_path(item.get("photo"), "news", PUBLIC_NEWS_IMAGE_FALLBACK)
+    gallery_title = localized_column("tenvi", "tenen", lang)
+    gallery = rows(
+        f"SELECT photo, {gallery_title} AS title, link_video, taptin, val FROM {table('gallery')} WHERE id_photo=%s AND com='news' AND type=%s AND kind='man' AND hienthi>0 ORDER BY stt, id DESC",
+        (item["id"], case_type),
+    )
+    videos = rows(
+        f"SELECT photo, {gallery_title} AS title, link_video, taptin, val FROM {table('gallery')} WHERE id_photo=%s AND com='news' AND type=%s AND kind='man' AND val='video' AND hienthi>0 ORDER BY stt, id DESC",
+        (item["id"], case_type),
+    )
+    stats = rows(
+        f"SELECT {gallery_title} AS title, link_video FROM {table('gallery')} WHERE id_photo=%s AND com='news' AND type=%s AND kind='man' AND val='stats' AND hienthi>0 ORDER BY stt, id ASC LIMIT 4",
+        (item["id"], case_type),
+    )
+    quote = one(
+        f"SELECT {gallery_title} AS title, link_video FROM {table('gallery')} WHERE id_photo=%s AND com='news' AND type=%s AND kind='man' AND val='quote' AND hienthi>0 ORDER BY stt, id ASC LIMIT 1",
+        (item["id"], case_type),
+    )
+    related = rows(
+        f"SELECT {select} FROM {table('news')} WHERE id<>%s AND type=%s AND hienthi>0 ORDER BY stt, id DESC LIMIT 3",
+        (item["id"], case_type),
+    )
+    normalize_image_rows(gallery, "news", item["photo"])
+    normalize_image_rows(videos, "news", item["photo"])
+    normalize_image_rows(related, "news", PUBLIC_NEWS_IMAGE_FALLBACK)
+    return {"item": item, "gallery": gallery, "videos": videos, "stats": stats, "quote": quote, "related": related}
+
+
+@app.get("/api/public/mamnon/case-studies")
+def list_mamnon_public_case_studies(
+    lang: str = Query(default="vi", pattern="^(vi|en)$"),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=6, ge=1, le=60),
+) -> dict[str, Any]:
+    return _list_dedicated_case_studies_impl("case-study-mamnon", "mamnon", lang=lang, page=page, limit=limit)
+
+
+@app.get("/api/public/mamnon/case-studies/by-slug/{slug}")
+def get_mamnon_public_case_study(
+    slug: str,
+    lang: str = Query(default="vi", pattern="^(vi|en)$"),
+) -> dict[str, Any]:
+    return _get_dedicated_case_study_impl("case-study-mamnon", slug=slug, lang=lang)
+
+
+@app.get("/api/public/phothong/case-studies")
+def list_phothong_public_case_studies(
+    lang: str = Query(default="vi", pattern="^(vi|en)$"),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=6, ge=1, le=60),
+) -> dict[str, Any]:
+    return _list_dedicated_case_studies_impl("case-study-phothong", "phothong", lang=lang, page=page, limit=limit)
+
+
+@app.get("/api/public/phothong/case-studies/by-slug/{slug}")
+def get_phothong_public_case_study(
+    slug: str,
+    lang: str = Query(default="vi", pattern="^(vi|en)$"),
+) -> dict[str, Any]:
+    return _get_dedicated_case_study_impl("case-study-phothong", slug=slug, lang=lang)
+
+
+# ---------------------------------------------------------------------------
+# Per-website HDSD (user guides) managed in Sota as `guide-main`,
+# `guide-mamnon`, `guide-phothong`. Column mapping: diachi=product,
+# nghenghiep=audience, link=external URL, video=uploaded PDF in upload/file.
+# ---------------------------------------------------------------------------
+SITE_GUIDE_TYPES = {"main": "guide-main", "mamnon": "guide-mamnon", "phothong": "guide-phothong"}
+SITE_GUIDE_PRODUCTS = {"website", "miniapp", "h2school", "hdschool"}
+
+
+def _site_guide_format(link: str, filename: str, title: str = "") -> str:
+    if filename:
+        return "PDF"
+    lower = link.lower().split("?")[0]
+    if "video" in title.lower() or "youtube.com" in lower or "youtu.be" in lower or lower.endswith((".mp4", ".webm", ".mov")):
+        return "Video"
+    if lower.endswith(".pdf") or "drive.google.com/file/" in lower:
+        return "PDF"
+    if lower.endswith((".doc", ".docx")) or "docs.google.com/document" in lower:
+        return "Word"
+    return "Tài liệu"
+
+
+@app.get("/api/public/site-guides")
+def list_site_guides(
+    site: str = Query(default="main", pattern=SITE_QUERY_PATTERN),
+    lang: str = Query(default="vi", pattern="^(vi|en)$"),
+) -> dict[str, Any]:
+    guide_type = SITE_GUIDE_TYPES[site]
+    title = localized_column("tenvi", "tenen", lang)
+    summary = localized_column("motavi", "motaen", lang)
+    items = rows(
+        f"SELECT id, {title} AS title, {summary} AS summary, photo, diachi AS product, nghenghiep AS audience, link, video AS filename "
+        f"FROM {table('news')} WHERE type=%s AND hienthi>0 ORDER BY stt, id DESC LIMIT 200",
+        (guide_type,),
+    )
+    result: list[dict[str, Any]] = []
+    for row in items:
+        product = str(row.get("product") or "").strip().lower()
+        if product not in SITE_GUIDE_PRODUCTS:
+            continue
+        link = str(row.get("link") or "").strip()
+        filename = str(row.get("filename") or "").strip()
+        file_ok = bool(filename) and public_guide_file_exists(filename)
+        if file_ok:
+            href = f"/public-media/site-guides/{int(row['id'])}"
+        elif re.match(r"^https?://", link, re.IGNORECASE):
+            href = link
+        else:
+            continue
+        guide_title = html.unescape(str(row.get("title") or "")).strip() or "Tài liệu hướng dẫn"
+        result.append({
+            "id": int(row["id"]),
+            "title": guide_title,
+            "summary": html.unescape(str(row.get("summary") or "")).strip(),
+            "photo": public_image_path(row.get("photo"), "news", "") if row.get("photo") else "",
+            "product": product,
+            "audience": str(row.get("audience") or "").strip() or "Tài liệu chung",
+            "href": href,
+            "format": _site_guide_format(link if not file_ok else "", filename if file_ok else "", guide_title),
+        })
+    return {"items": result, "site": site, "type": guide_type}
+
+
+@app.get("/api/public/site-guides/{guide_id}/file")
+def get_site_guide_file(guide_id: int = ApiPath(ge=1)) -> FileResponse:
+    row = one(
+        f"SELECT video AS filename FROM {table('news')} WHERE id=%s AND type IN ('guide-main','guide-mamnon','guide-phothong') AND hienthi>0 LIMIT 1",
+        (guide_id,),
+    )
+    filename = str((row or {}).get("filename") or "").strip()
+    file_path = resolve_public_guide_file(filename) if filename else None
+    if file_path is None:
+        raise HTTPException(status_code=404, detail="Guide file not found")
+    return FileResponse(
+        file_path,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(file_path.name)}", "X-Content-Type-Options": "nosniff"},
+    )
+
+
 @app.get("/api/public/articles")
-def list_articles(type: str = Query(min_length=2, max_length=40), lang: str = Query(default="vi", pattern="^(vi|en)$"), page: int = Query(default=1, ge=1), limit: int = Query(default=6, ge=1, le=60)) -> dict[str, Any]:
+def list_articles(type: str = Query(min_length=2, max_length=40), lang: str = Query(default="vi", pattern="^(vi|en)$"), page: int = Query(default=1, ge=1), limit: int = Query(default=6, ge=1, le=60), site: str = Query(default="main", pattern=SITE_QUERY_PATTERN)) -> dict[str, Any]:
+    if type in {"case-study-mamnon", "case-study-phothong"}:
+        expected_site = "mamnon" if type == "case-study-mamnon" else "phothong"
+        if site != expected_site:
+            raise HTTPException(status_code=404, detail=f"{type} is isolated to site={expected_site}")
+        return _list_dedicated_case_studies_impl(type, expected_site, lang=lang, page=page, limit=limit)
+    if site in _DEDICATED_CASE_STUDY_BY_SITE and type == "case-study":
+        return _list_dedicated_case_studies_impl(_DEDICATED_CASE_STUDY_BY_SITE[site], site, lang=lang, page=page, limit=limit)
     if type not in {"tin-tuc", "du-an", "dich-vu", "tinh-nang", "huong-dan", "case-study"}:
         raise HTTPException(status_code=404, detail="Article collection not found")
     select = article_select(lang)
     offset = (page - 1) * limit
-    floor_clause = " AND id >= 678" if type == "case-study" else ""
+    site_sql, site_params = news_site_clause(site)
+    floor_clause = case_study_floor(type, site) + site_sql
     with connection() as conn:
         with conn.cursor() as cursor:
-            cursor.execute(f"SELECT COUNT(*) AS total FROM {table('news')} WHERE type=%s AND hienthi>0{floor_clause}", (type,))
+            cursor.execute(f"SELECT COUNT(*) AS total FROM {table('news')} WHERE type=%s AND hienthi>0{floor_clause}", (type, *site_params))
             total = int(cursor.fetchone()["total"])
-            cursor.execute(f"SELECT {select} FROM {table('news')} WHERE type=%s AND hienthi>0{floor_clause} ORDER BY stt, id DESC LIMIT %s OFFSET %s", (type, limit, offset))
+            cursor.execute(f"SELECT {select} FROM {table('news')} WHERE type=%s AND hienthi>0{floor_clause} ORDER BY stt, id DESC LIMIT %s OFFSET %s", (type, *site_params, limit, offset))
             items = [{key: json_value(value) for key, value in row.items()} for row in cursor.fetchall()]
     normalize_image_rows(items, "news", PUBLIC_NEWS_IMAGE_FALLBACK)
-    return {"items": items, "page": page, "limit": limit, "total": total, "type": type}
+    return {"items": items, "page": page, "limit": limit, "total": total, "type": type, "site": site}
 
 
 @app.get("/api/public/articles/by-slug/{slug}")
-def get_article(slug: str, type: str = Query(min_length=2, max_length=40), lang: str = Query(default="vi", pattern="^(vi|en)$")) -> dict[str, Any]:
+def get_article(slug: str, type: str = Query(min_length=2, max_length=40), lang: str = Query(default="vi", pattern="^(vi|en)$"), site: str = Query(default="main", pattern=SITE_QUERY_PATTERN)) -> dict[str, Any]:
+    if type in {"case-study-mamnon", "case-study-phothong"}:
+        expected_site = "mamnon" if type == "case-study-mamnon" else "phothong"
+        if site != expected_site:
+            raise HTTPException(status_code=404, detail=f"{type} is isolated to site={expected_site}")
+        return _get_dedicated_case_study_impl(type, slug=slug, lang=lang)
+    if site in _DEDICATED_CASE_STUDY_BY_SITE and type == "case-study":
+        return _get_dedicated_case_study_impl(_DEDICATED_CASE_STUDY_BY_SITE[site], slug=slug, lang=lang)
     if type not in {"tin-tuc", "du-an", "dich-vu", "tinh-nang", "huong-dan", "case-study", "video"}:
         raise HTTPException(status_code=404, detail="Article collection not found")
     select = article_select(lang)
     slug_column = localized_column("tenkhongdauvi", "tenkhongdauen", lang)
-    floor_clause = " AND id >= 678" if type == "case-study" else ""
-    item = one(f"SELECT {select} FROM {table('news')} WHERE {slug_column}=%s AND type=%s AND hienthi>0{floor_clause} LIMIT 1", (slug, type))
+    site_sql, site_params = news_site_clause(site)
+    floor_clause = case_study_floor(type, site) + site_sql
+    item = one(f"SELECT {select} FROM {table('news')} WHERE {slug_column}=%s AND type=%s AND hienthi>0{floor_clause} LIMIT 1", (slug, type, *site_params))
     if item is None:
         raise HTTPException(status_code=404, detail="Article not found")
     item["photo"] = public_image_path(item.get("photo"), "news", PUBLIC_NEWS_IMAGE_FALLBACK)
@@ -908,7 +1145,7 @@ def get_article(slug: str, type: str = Query(min_length=2, max_length=40), lang:
         quote = one(f"SELECT {gallery_title} AS title, link_video FROM {table('gallery')} WHERE id_photo=%s AND com='news' AND type='case-study' AND kind='man' AND val='quote' AND hienthi>0 ORDER BY stt, id ASC LIMIT 1", (item["id"],))
     related = rows(
         f"SELECT {select} FROM {table('news')} WHERE id<>%s AND id_list=%s AND type=%s AND hienthi>0{floor_clause} ORDER BY stt, id DESC LIMIT 3",
-        (item["id"], item.get("id_list") or 0, type),
+        (item["id"], item.get("id_list") or 0, type, *site_params),
     )
     normalize_image_rows(gallery, "news", item["photo"])
     normalize_image_rows(videos, "news", item["photo"])
