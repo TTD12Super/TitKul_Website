@@ -1,18 +1,43 @@
-# TITKUL Phổ thông
+# Website TITKUL Phổ thông (`public_site_phothong`)
 
-Website vệ tinh của TITKUL, cùng cấu trúc với `public_site_react` (website chính).
+Chuyên trang giới thiệu giải pháp chuyển đổi số và quản lý trường học thông minh dành cho khối **Tiểu học, THCS và THPT** của Công ty Cổ phần TITKUL (mã định danh trên Sota: `phothong`), xây dựng bằng **Next.js 16 (React 19, TypeScript, Tailwind CSS v4)**.
 
-- Mã website trong Sota: `phothong`
-- Chạy: `npm install && npm run build && npm run start` → http://127.0.0.1:3003
-- Dùng chung API `public_site_api` (mặc định http://127.0.0.1:8102, đổi bằng biến `PUBLIC_SITE_API_URL`).
-- Khi deploy, đặt `PUBLIC_SITE_URL=https://<tên miền>` để sitemap/canonical đúng.
+---
 
-## Nội dung lấy từ Sota
-Chỉ **Tin tức** (`/tin-tuc`) và **Case Study** (`/case-study`), cùng trang chi tiết `/<slug>`.
-Trong Sota, khi tạo/sửa tin tức hoặc case study, tích ô **"Website Phổ thông"** ở mục *Đăng lên website*.
+## 1. Kết nối dữ liệu với Hệ thống Sota
 
-## Phần để trống, chỉnh giao diện sau
-- Trang chủ: `src/components/SiteHomePage.tsx`
-- Các trang khác (giới thiệu, sản phẩm, liên hệ, ...): `src/components/SitePlaceholderPage.tsx`
-- Header / footer: `src/components/RebuildHeader.tsx`, `src/components/SiteFooter.tsx`
-- Tên và mô tả website: `src/lib/site.ts`
+- **Tin tức (`/tin-tuc` & `/<slug>`):** Hiển thị các bài tin tức được tích chọn xuất bản lên **Website Phổ thông** (`site=phothong`) trên Sota.
+- **Case Study Phổ thông (`/case-study` & `/<slug>`):** Kết nối **API riêng hoàn toàn** `/api/public/phothong/case-studies` (tương ứng mục **Quản lý bài viết → Case Study Phổ thông** trên Sota, tách biệt với Web chính và Web Mầm non).
+- **Hướng dẫn sử dụng (`/huong-dan-su-dung`):** Đọc trực tiếp từ mục **HDSD Phổ thông** (`guide-phothong`) trên Sota thông qua `/api/public/site-guides?site=phothong` (`PhothongGuidePage.tsx`), hỗ trợ xem/tải cả tệp PDF tải lên Sota lẫn liên kết tài liệu & video.
+- **Các phân hệ khác:** Trang chủ, Sản phẩm (`/san-pham`), Giới thiệu, Video (`/video`), Văn bản pháp lý (`/van-ban-phap-ly`), Liên hệ (`/lien-he`) và biểu mẫu đăng ký đồng bộ trực tiếp về hộp thư Sota.
+
+---
+
+## 2. Chạy Local & Kiểm thử
+
+Yêu cầu `public_site_api` đang chạy tại `http://127.0.0.1:8102`:
+
+```bash
+cd public_site_phothong
+npm install
+
+# Chế độ phát triển (http://127.0.0.1:3003)
+npm run dev
+
+# Kiểm tra kiểu dữ liệu & chạy Unit Test (Vitest)
+npm run typecheck
+npm test
+
+# Build & chạy bản Production
+npm run build
+npm run start
+```
+
+---
+
+## 3. Biến môi trường khi Deploy
+
+Đặt trước khi chạy `npm run build` và khi chạy `npm run start`:
+
+- `PUBLIC_SITE_URL=https://<domain-phổ-thông>` (ví dụ `https://phothong.titkul.vn`)
+- `PUBLIC_SITE_API_URL=http://127.0.0.1:8102`

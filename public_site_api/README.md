@@ -1,32 +1,63 @@
-# TITKUL public website API
+# TITKUL Public Site API (`public_site_api`)
 
-This is a FastAPI service for the public website. It is a separate process from `sota_api` and does not call Sota's authenticated admin endpoints. It connects directly to the same MySQL/MariaDB schema and legacy tables used by Sota. Configure it separately with `PUBLIC_DB_*` values. In the current local setup, those values match Sota's database connection settings.
+Dịch vụ **FastAPI** độc lập chuyên phục vụ dữ liệu công khai, hình ảnh/tài liệu HDSD, thống kê lượt truy cập và tiếp nhận biểu mẫu Liên hệ / Đăng ký cho cả **3 website công khai** của TITKUL (`main`, `mamnon`, `phothong`).
 
-Security note: Public API and Sota use the same local schema and data. The local Public API now connects as `titkul_public_api`, which has `SELECT` on the public content tables and config view, `INSERT` on the contact and newsletter intake tables, and scoped visit/online telemetry grants on `table_counter` and `table_user_online`. Sota keeps its existing `sota_local_app` account and its existing schema-wide privileges. The remote production database was not changed and still needs its own admin-reviewed provisioning before deployment.
+---
 
-The least-privilege setup is automated by `scripts/provision_public_db_account.py`. Run it with `PUBLIC_DB_ADMIN_HOST`, `PUBLIC_DB_ADMIN_PORT`, `PUBLIC_DB_ADMIN_NAME`, `PUBLIC_DB_ADMIN_USER`, and `PUBLIC_DB_ADMIN_PASSWORD` supplied only in the local shell environment. The script requires the administrator connection to match the existing Public API host, port, and schema. It creates the restricted account, a view exposing only the public hotline and Zalo fields, and the required grants. An existing config view keeps its current definer. When creating the view for the first time, set `PUBLIC_DB_VIEW_DEFINER_USER` and `PUBLIC_DB_VIEW_DEFINER_HOST` if the current API account and default host do not match an existing database account. The script updates `public_site_api/.env` with owner-only permissions without printing the generated password. The local clone has been provisioned and both services were checked against their intended local accounts. Before production deployment, repeat this process on the production database with approved credentials and verify its grants.
+## 1. Nguyên tắc bảo mật & Phân tách quyền CSDL
 
-Public API language reads accept `lang=vi` and `lang=en`. English product, article, gallery, photo, static-page, video, and search fields fall back to their Vietnamese columns when the English value is empty. This keeps public content readable while English translations remain incomplete.
+- `public_site_api` chạy tách biệt hoàn toàn với `sota_api` và **không bao giờ mở hay gọi tới các API quản trị có xác thực của Sota**.
+- Kết nối trực tiếp vào MySQL/MariaDB bằng tài khoản quyền tối thiểu (`titkul_public_api` được khởi tạo tự động qua `scripts/provision_public_db_account.py`):
+  - Chỉ có quyền `SELECT` trên các bảng nội dung công khai và view cấu hình (`hotline`, `zalo`).
+  - Chỉ có quyền `INSERT` trên bảng tiếp nhận liên hệ (`table_contact`) và đăng ký tư vấn/tập huấn (`table_newsletter`).
+  - Quyền giới hạn cập nhật bộ đếm lượt truy cập (`table_counter`, `table_user_online`).
+- Chỉ mở quyền đọc tĩnh cho các thư mục ảnh công khai được phép: `upload/news`, `upload/photo`, `upload/product`, `upload/seopage`. Chặn hoàn toàn đường dẫn ẩn, tệp sao lưu và path traversal.
 
-## Development
+---
 
-```sh
+## 2. Các nhóm Endpoint chính
+
+| Endpoint | Mô tả |
+| --- | --- |
+| `GET /api/health` | Kiểm tra trạng thái hoạt động và cấu hình kết nối CSDL. |
+| `GET /api/public/home?site=main\|mamnon\|phothong` | Dữ liệu trang chủ theo từng website (`lang=vi\|en`). |
+| `GET /api/public/products`, `/api/public/products/by-slug/{slug}` | Danh sách và chi tiết sản phẩm, tính năng, lợi ích, hình ảnh & video. |
+| `GET /api/public/articles?type=...&site=main\|mamnon\|phothong` | Danh sách bài viết (`tin-tuc`, `dich-vu`, `du-an`, `tinh-nang`, `huong-dan`, `case-study` của web chính) lọc theo đúng `site`. |
+| `GET /api/public/articles/by-slug/{slug}?type=...&site=...` | Chi tiết bài viết kèm bộ sưu tập ảnh (`table_gallery`), video và bài liên quan. |
+| `GET /api/public/mamnon/case-studies`, `.../by-slug/{slug}` | API riêng biệt chỉ đọc **Case Study Mầm non** (`type='case-study-mamnon'`). |
+| `GET /api/public/phothong/case-studies`, `.../by-slug/{slug}` | API riêng biệt chỉ đọc **Case Study Phổ thông** (`type='case-study-phothong'`). |
+| `GET /api/public/site-guides?site=main\|mamnon\|phothong` | Danh sách tài liệu & video **HDSD riêng của từng website** (`guide-main`, `guide-mamnon`, `guide-phothong`). |
+| `GET /api/public/site-guides/{guide_id}/file` | Truyền phát an toàn tệp PDF HDSD đã tải lên Sota (`upload/file`). |
+| `GET /api/public/videos`, `/api/public/pages/{type}`, `/api/public/search`, `/api/public/config` | Thư viện video, trang tĩnh pháp lý/giới thiệu, tìm kiếm sản phẩm và cấu hình Hotline/Zalo/reCAPTCHA. |
+| `POST /api/public/contact`, `/api/public/registration`, `/api/public/training-registration` | Tiếp nhận biểu mẫu Liên hệ, Phiếu đăng ký dịch vụ & Đăng ký tập huấn (có chống spam honeypot, giới hạn tần suất theo IP thật và gửi email SMTP thông báo). |
+| `POST /api/public/visit` | Ghi nhận thống kê lượt truy cập (tự bỏ qua bot/crawler/prefetch). |
+
+---
+
+## 3. Cài đặt & Khởi chạy
+
+```bash
+cd public_site_api
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
-# Set the public database values in .env
+# Điền thông tin PUBLIC_DB_* và PUBLIC_ALLOWED_ORIGINS trong .env
 uvicorn app:app --reload --host 127.0.0.1 --port 8102
 ```
 
-Until `PUBLIC_DB_*` is configured, the health route remains available and content routes return HTTP 503. The service does not read Sota's environment file at startup.
+### Biến môi trường quan trọng khi lên Production
 
-To import legacy `DB_*` settings into `public_site_api/.env`, run `python3 scripts/import_public_db_config.py` from this folder. The utility is Python and reads the project-root `.env` plus process environment variables, with process values taking precedence. It refuses to replace an existing API environment file unless `--force` is passed. Back up the current file before using `--force`. The importer prints no secret values and writes the target with owner-only permissions.
+- `PUBLIC_DB_HOST`, `PUBLIC_DB_PORT`, `PUBLIC_DB_NAME`, `PUBLIC_DB_USER`, `PUBLIC_DB_PASSWORD`, `PUBLIC_DB_PREFIX=table_`
+- `PUBLIC_SITE_ROOT`: Đường dẫn tới thư mục gốc dự án (chứa `upload/` và `assets/`).
+- `PUBLIC_ALLOWED_ORIGINS`: Danh sách đủ 3 domain HTTPS phân tách bằng dấu phẩy (ví dụ: `https://titkul.vn,https://mamnon.titkul.vn,https://phothong.titkul.vn`).
+- `PUBLIC_SMTP_*`, `PUBLIC_ADMIN_EMAIL` (tùy chọn gửi thông báo email) và `PUBLIC_RECAPTCHA_*` (nếu bật xác thực reCAPTCHA).
 
-Public read routes currently cover home, products, product galleries and detail rows, articles, static pages, videos and search. Product capabilities, highlights, benefits, and guides use read-only queries matching `sources/product.php`. Contact intake is implemented against the legacy `contact` table fields used by `sources/contact.php`.
+---
 
-QR registration intake is available at `POST /api/public/registration` and `POST /api/public/training-registration`. Both endpoints validate request fields, apply a per-client rate limit, honor the `website` honeypot, escape stored text and insert the field mapping used by the legacy `newsletter` handlers. Mail notifications are best-effort. To enable them, set `PUBLIC_SMTP_HOST`, `PUBLIC_SMTP_SENDER`, and `PUBLIC_ADMIN_EMAIL`, plus authentication and TLS settings as required by the mail service. If those values are absent, submissions still save successfully and return success without sending mail. Do not use live submission requests as QA probes because they create newsletter rows.
+## 4. Kiểm thử tự động
 
-The `/gio-hang` React route currently presents the empty-cart state. Browser sessions and checkout writes have not been connected to FastAPI.
-
-Only public image files under `upload/news`, `upload/photo`, `upload/product`, and `upload/seopage` are mounted. HDSD PDF documents are streamed through `/api/public/guides/{slug}/files/{filename}` only when the file is attached to a published `huong-dan` article and exists under `upload/news`. Article detail records include `file_available` for HDSD attachments so the public site can omit missing downloads. Other document extensions, unreferenced files, dotfiles, temporary or backup paths, and path traversal are rejected. The local database clone has 13 guide PDF attachment names, but the matching PDF files are not present in its upload folder. The legacy `upload/static` directory is not referenced by a public template in this checkout.
+```bash
+cd public_site_api
+PYTHONPATH=. .venv/bin/python -m unittest discover -s tests -v
+```
