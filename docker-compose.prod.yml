@@ -8,19 +8,19 @@
 
 services:
   sota_api:
-    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/ttd12super/titkul_website}/sota-api:${IMAGE_TAG:-latest}
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/titkul-jsc/titkulvn}/sota-api:${IMAGE_TAG:-latest}
     build: !reset null
 
   social_worker:
-    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/ttd12super/titkul_website}/sota-api:${IMAGE_TAG:-latest}
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/titkul-jsc/titkulvn}/sota-api:${IMAGE_TAG:-latest}
 
   social_worker_tiktok:
-    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/ttd12super/titkul_website}/sota-api:${IMAGE_TAG:-latest}
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/titkul-jsc/titkulvn}/sota-api:${IMAGE_TAG:-latest}
 
   public_site_api:
-    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/ttd12super/titkul_website}/public-site-api:${IMAGE_TAG:-latest}
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/titkul-jsc/titkulvn}/public-site-api:${IMAGE_TAG:-latest}
     build: !reset null
 
   public_site_react:
-    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/ttd12super/titkul_website}/public-site-react:${IMAGE_TAG:-latest}
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/titkul-jsc/titkulvn}/public-site-react:${IMAGE_TAG:-latest}
     build: !reset null
